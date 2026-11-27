@@ -23,15 +23,15 @@ COMMANDS = [
  {"id":"ipv6","label":"IPv6 check","icon":"6️⃣","desc":"Diagnose IPv6: address, router, internet, large packets and websites, compared with IPv4","inputs":[]},
  {"id":"captive","label":"Captive portal","icon":"🚧","desc":"Wi-Fi connected but no web access? Detect a login page","inputs":[]},
  {"id":"dnsbench","label":"DNS benchmark","icon":"🏁","desc":"Compare the system and public DNS servers by speed and get a recommendation","inputs":[{"name":"domain","label":"Domain","ph":"extra domain to include (optional)"},{"name":"yes","label":"Switch to the fastest DNS if it is clearly faster (otherwise only measure)","flag":"yes"}],"admin":"optional"},
- {"id":"dnsset","label":"DNS settings","icon":"🧭","desc":"Show, change or restore the DNS servers of the current network (backs up first, rolls back if names stop resolving)","inputs":[{"name":"servers","label":"Servers (show / restore / auto, or IPs separated by commas)","ph":"1.1.1.1,8.8.8.8","def":"show"}],"admin":"optional"},
+ {"id":"dnsset","label":"DNS settings","icon":"⚙️","desc":"Show, change or restore the DNS servers of the current network (backs up first, rolls back if names stop resolving)","inputs":[{"name":"servers","label":"Servers (show / restore / auto, or IPs separated by commas)","ph":"1.1.1.1,8.8.8.8","def":"show"}],"admin":"optional"},
  {"id":"http","label":"HTTP timing","icon":"🌐","desc":"DNS / TCP / TLS / first byte / total breakdown","inputs":[{"name":"url","label":"URL","ph":"https://example.com","req":True}]},
  {"id":"ping","label":"Ping","icon":"📡","desc":"Packet loss and latency statistics","inputs":[{"name":"host","label":"Host","ph":"1.1.1.1","req":True},{"name":"count","label":"Count","ph":"20","def":"20"}]},
  {"id":"route","label":"Route / path","icon":"🧭","desc":"Which interface/VPN is used + hop-by-hop mtr/traceroute","inputs":[{"name":"host","label":"Host","ph":"example.com","req":True}],"admin":"optional"},
- {"id":"mtr","label":"Per-hop loss (mtr)","icon":"📶","desc":"Per-hop loss and latency to a host, and which hop the problem is at (no admin rights needed)","inputs":[{"name":"host","label":"Host","ph":"example.com","req":True},{"name":"count","label":"Pings per hop","ph":"20","def":"20"}]},
+ {"id":"mtr","label":"Per-hop loss (mtr)","icon":"🔗","desc":"Per-hop loss and latency to a host, and which hop the problem is at (no admin rights needed)","inputs":[{"name":"host","label":"Host","ph":"example.com","req":True},{"name":"count","label":"Pings per hop","ph":"20","def":"20"}]},
  {"id":"leak","label":"VPN leak check","icon":"🕳️","desc":"Check that DNS and IPv6 do not bypass the VPN tunnel","inputs":[]},
- {"id":"exposure","label":"Exposed ports","icon":"🛡️","desc":"Which ports this Mac opens to the network, which services should not be exposed, and the firewall state","inputs":[]},
- {"id":"channels","label":"Wi-Fi channels","icon":"📡","desc":"Scan nearby networks, show how crowded your channel is and recommend a quieter one (about 15 s)","inputs":[]},
- {"id":"bonjour","label":"Bonjour services","icon":"🔎","desc":"Discover AirPlay, printers, SSH, file sharing and other services advertised on the LAN","inputs":[{"name":"seconds","label":"Seconds","ph":"5","def":"5"}]},
+ {"id":"exposure","label":"Exposed ports","icon":"🔓","desc":"Which ports this Mac opens to the network, which services should not be exposed, and the firewall state","inputs":[]},
+ {"id":"channels","label":"Wi-Fi channels","icon":"📻","desc":"Scan nearby networks, show how crowded your channel is and recommend a quieter one (about 15 s)","inputs":[]},
+ {"id":"bonjour","label":"Bonjour services","icon":"🖨️","desc":"Discover AirPlay, printers, SSH, file sharing and other services advertised on the LAN","inputs":[{"name":"seconds","label":"Seconds","ph":"5","def":"5"}]},
  {"id":"port","label":"Port check","icon":"🚪","desc":"Is the TCP port reachable","inputs":[{"name":"host","label":"Host","ph":"example.com","req":True},{"name":"port","label":"Port","ph":"443","req":True}]},
  {"id":"tls","label":"TLS certificate","icon":"🔒","desc":"Certificate, protocol, validity","inputs":[{"name":"host","label":"Host","ph":"example.com","req":True},{"name":"port","label":"Port","ph":"443"}]},
  {"id":"mtu","label":"MTU probe","icon":"📏","desc":"Path MTU; troubleshoot VPN / large-packet loss","inputs":[{"name":"host","label":"Host","ph":"1.1.1.1"}]},
@@ -39,7 +39,7 @@ COMMANDS = [
  {"id":"conns","label":"Connections","icon":"🔌","desc":"Listening ports and connections by process","inputs":[],"admin":True},
  {"id":"proxy","label":"Proxy / VPN","icon":"🛡️","desc":"System proxy, environment variables, VPN and utun","inputs":[]},
  {"id":"fixdns","label":"Flush DNS","icon":"🧹","desc":"Clear the DNS cache and restart mDNSResponder","inputs":[],"admin":True},
- {"id":"fix","label":"Fix problems","icon":"🩹","desc":"Diagnose, then fix what can be fixed on this Mac (renew DHCP, flush DNS, sync the clock, open the login page) and re-check","inputs":[{"name":"yes","label":"Apply the fixes (otherwise it only shows the plan)","flag":"yes"}],"admin":"optional"},
+ {"id":"fix","label":"Fix problems","icon":"🔧","desc":"Diagnose, then fix what can be fixed on this Mac (renew DHCP, flush DNS, sync the clock, open the login page) and re-check","inputs":[{"name":"yes","label":"Apply the fixes (otherwise it only shows the plan)","flag":"yes"}],"admin":"optional"},
  {"id":"report","label":"Export report","icon":"📄","desc":"Save a combined report to the Desktop","inputs":[{"name":"redact","label":"Hide personal info (public IP, MAC, Wi-Fi name, host name)","flag":"redact"},{"name":"html","label":"Save as an HTML page (collapsible sections, colours)","flag":"html"}]},
  {"id":"tools","label":"Tool check","icon":"🧰","desc":"Which system and third-party tools are installed","inputs":[]},
 ]
@@ -109,6 +109,8 @@ ZH = {
     "Failed to start": "启动失败",
     "[exit code %d]": "[退出码 %d]",
     "Quit": "退出",
+    "Invalid host": "主机无效",
+    "Running with administrator rights (cannot be stopped)…": "以管理员权限运行中(无法中途停止)…",
     "Speed trend": "速度趋势",
     "Measures download and upload speed with networkQuality and charts the results over time.": "用 networkQuality 测下载和上传速度,并画出随时间的变化。",
     "Run speed test": "开始测速",
@@ -531,7 +533,7 @@ form{align-items:stretch}
 <pre id="out"></pre>
 <section id="mon"><div class="card"><h2>📈 <span data-i="Live latency">Live latency</span></h2><p data-i="Pings once a second; red lines mark packet loss.">Pings once a second; red lines mark packet loss.</p>
 <div class="row"><label><span data-i="Target">Target</span><span class="fw"><input type="text" id="mhost" value="1.1.1.1" list="mpre" spellcheck="false" oninput="renderFavs()"><button type="button" class="star" id="mstar" onclick="toggleFav($('#mhost').value)">☆</button></span><datalist id="mpre"></datalist></label>
-<button class="btn" id="mgo" onclick="monToggle()" data-i="Start">Start</button><button class="btn sec" onclick="monClear()" data-i="Clear">Clear</button></div></div>
+<button class="btn" id="mgo" onclick="monToggle()" data-i="Start">Start</button><button class="btn sec" onclick="monClear()" data-i="Clear">Clear</button><span id="mmsg" style="color:#d1342a;font-size:12px"></span></div></div>
 <div class="stats"><div class="stat"><small data-i="Now">Now</small><b id="s_now">—</b></div><div class="stat"><small data-i="Average">Average</small><b id="s_avg">—</b></div><div class="stat"><small data-i="Min / Max">Min / Max</small><b id="s_mm">—</b></div><div class="stat"><small data-i="Jitter">Jitter</small><b id="s_jit">—</b></div><div class="stat"><small data-i="Loss">Loss</small><b id="s_loss">—</b></div></div>
 <div id="mfavs" class="chips"></div>
 <canvas id="mchart"></canvas></section>
@@ -543,7 +545,7 @@ form{align-items:stretch}
 <div class="row"><button class="btn" id="wlgo" onclick="wlToggle()" data-i="Start">Start</button>
 <label><span data-i="Slow above (ms)">Slow above (ms)</span><input type="number" id="wlslow" value="150" min="1" max="5000"></label>
 <label class="chk"><input type="checkbox" id="wlnote" onchange="wlNotify(this)"><span data-i="Notify">Notify</span></label>
-<span class="fw"><input type="text" id="wladd" placeholder="example.com" spellcheck="false" onkeydown="if(event.key==='Enter'){event.preventDefault();wlAdd()}"><button class="btn sec" id="wladdbtn" onclick="wlAdd()" data-i="Add">Add</button></span><span id="wlmsg" style="color:var(--mut);font-size:12px"></span></div></div>
+<span class="fw"><input type="text" id="wladd" placeholder="example.com" spellcheck="false" onkeydown="if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229){event.preventDefault();wlAdd()}"><button class="btn sec" id="wladdbtn" onclick="wlAdd()" data-i="Add">Add</button></span><span id="wlmsg" style="color:var(--mut);font-size:12px"></span></div></div>
 <div class="tbl" id="wltbl"></div></section>
 <section id="sp"><div class="card"><h2>📉 <span data-i="Speed trend">Speed trend</span></h2><p data-i="Measures download and upload speed with networkQuality and charts the results over time.">Measures download and upload speed with networkQuality and charts the results over time.</p>
 <div class="row"><button class="btn" id="spgo" onclick="spRun()" data-i="Run speed test">Run speed test</button><span id="spmsg" style="color:var(--mut);font-size:12px"></span></div></div>
@@ -582,11 +584,17 @@ const MAXS=120;let msamples=[],mtimer=null,mbusy=false;
 function leaveViews(){monStop();wfStop();wlStop();const m=document.querySelector('main');m.classList.remove('sp');m.classList.remove('mon');m.classList.remove('wf');m.classList.remove('wl');m.classList.remove('ac')}
 function showMon(){leaveViews();const m=document.querySelector('main');m.classList.add('mon');document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.id=='b_mon'));cur=null;drawMon();renderFavs()}
 function monToggle(){if(mtimer){monStop()}else{monStart()}}
-function monStart(){if(mtimer)return;$('#mgo').textContent=t('Stop');mtimer=setInterval(monTick,1000);monTick()}
+/* A favourite or a typed target may be a URL (https://example.com/path) or host:port; ping needs the bare host name. */
+function hostOf(v){v=(v||'').trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i,'').replace(/^[^@\/?#]*@/,'').split(/[\/?#]/)[0];
+if(v.charAt(0)=='['){const e=v.indexOf(']');return e>0?v.slice(1,e):v}
+if((v.match(/:/g)||[]).length==1)v=v.split(':')[0];return v.replace(/\.$/,'')}
+const validHost=h=>/^[A-Za-z0-9._:-]{1,253}$/.test(h)&&h.charAt(0)!='-';
+function monStart(){if(mtimer)return;$('#mmsg').textContent='';$('#mgo').textContent=t('Stop');mtimer=setInterval(monTick,1000);monTick()}
 function monStop(){if(mtimer){clearInterval(mtimer);mtimer=null}$('#mgo').textContent=t('Start')}
 function monClear(){msamples=[];drawMon()}
-async function monTick(){if(mbusy)return;mbusy=true;const host=$('#mhost').value.trim();
-let v=null;try{const r=await fetch('/ping',{method:'POST',headers:{'X-Token':TOKEN},body:JSON.stringify({host})});if(!r.ok){monStop();mbusy=false;return}v=(await r.json()).ms}catch(e){}
+async function monTick(){if(mbusy)return;mbusy=true;const host=hostOf($('#mhost').value);
+if(!validHost(host)){monStop();mbusy=false;$('#mmsg').textContent=t('Invalid host');return}
+let v=null;try{const r=await fetch('/ping',{method:'POST',headers:{'X-Token':TOKEN},body:JSON.stringify({host})});if(!r.ok){monStop();mbusy=false;$('#mmsg').textContent=t('Invalid host');return}v=(await r.json()).ms}catch(e){}
 mbusy=false;if(!mtimer)return;msamples.push(v);if(msamples.length>MAXS)msamples.shift();drawMon()}
 function drawMon(){const vals=msamples.filter(x=>x!==null),n=msamples.length;
 const f=(x,d)=>x===undefined||x===null||!isFinite(x)?'—':x.toFixed(d)+' ms';
@@ -609,13 +617,13 @@ function showWl(){leaveViews();document.querySelector('main').classList.add('wl'
 function wlToggle(){wlrun?wlStop():wlStart()}
 function wlStart(){if(wlrun||!favs.length)return;wlrun=true;wlst={};$('#wlgo').textContent=t('Stop');wlTick(++wlLoop)}
 function wlStop(){wlrun=false;wlLoop++;clearTimeout(wlto);const b=$('#wlgo');if(b)b.textContent=t('Start');document.title=BASE_TITLE()}
-function wlStatus(h){const x=wlst[h];if(!x||!x.s.length)return 'wait';const s=x.s,n=s.length;if(n>=3&&s[n-1]===null&&s[n-2]===null&&s[n-3]===null)return 'down';
+function wlStatus(h){const x=wlst[h];if(x&&x.invalid)return 'invalid';if(!x||!x.s.length)return 'wait';const s=x.s,n=s.length;if(n>=3&&s[n-1]===null&&s[n-2]===null&&s[n-3]===null)return 'down';
 const last=s[n-1];if(last===null){if(!s.some(a=>a!==null))return 'wait';return x.prev=='down'?'down':'up'}return last>(+$('#wlslow').value||150)?'slow':'up'}
 function wlNote(msg){if($('#wlnote').checked&&'Notification' in window&&Notification.permission=='granted'){try{new Notification('NetDoctor',{body:msg})}catch(e){}}}
-async function wlOne(h){let v=null;try{const r=await fetch('/ping',{method:'POST',headers:{'X-Token':TOKEN},body:JSON.stringify({host:h})});if(r.ok)v=(await r.json()).ms}catch(e){}return v}
+async function wlOne(h){const host=hostOf(h);if(!validHost(host))return undefined;let v=null;try{const r=await fetch('/ping',{method:'POST',headers:{'X-Token':TOKEN},body:JSON.stringify({host})});if(r.ok)v=(await r.json()).ms}catch(e){}return v}
 async function wlTick(id){if(!wlrun||id!=wlLoop)return;const hosts=[...favs];
 for(let i=0;i<hosts.length;i+=6){const chunk=hosts.slice(i,i+6);const res=await Promise.all(chunk.map(wlOne));if(!wlrun||id!=wlLoop)return;
-chunk.forEach((h,k)=>{const x=wlst[h]||(wlst[h]={s:[],prev:'wait'});x.s.push(res[k]);if(x.s.length>WLN)x.s.shift();const st=wlStatus(h);
+chunk.forEach((h,k)=>{if(res[k]===undefined){wlst[h]={s:[],prev:'wait',invalid:true};return}const x=wlst[h]||(wlst[h]={s:[],prev:'wait'});x.s.push(res[k]);if(x.s.length>WLN)x.s.shift();const st=wlStatus(h);
 if(st=='down'&&x.prev!='down')wlNote(t('%s is down').replace('%s',h));else if(x.prev=='down'&&st!='down')wlNote(t('%s is back up').replace('%s',h));x.prev=st})}
 const down=hosts.filter(h=>wlst[h]&&wlst[h].prev=='down').length;document.title=(down?'⚠ '+down+' · ':'')+BASE_TITLE();renderWl();wlto=setTimeout(()=>wlTick(id),1000)}
 async function wlNotify(cb){if(!cb.checked)return;if(!('Notification' in window)){cb.checked=false;return}
@@ -628,7 +636,7 @@ return '<svg width="'+W+'" height="'+H+'" viewBox="0 0 '+W+' '+H+'">'+lost+'<pat
 function renderWl(){const box=$('#wltbl');if(!favs.length){box.innerHTML='<div class="empty">'+esc(t('No favorites yet. Star hosts with ☆ in any tool, or add one here:'))+'</div>';return}
 const rows=favs.map((h,i)=>{const x=wlst[h],st=wlStatus(h),v=x?x.s.filter(a=>a!==null):[],n=x?x.s.length:0,last=x&&n?x.s[n-1]:undefined;
 const avg=v.length?(v.reduce((a,b)=>a+b,0)/v.length).toFixed(0)+' ms':'—',loss=n?((n-v.length)/n*100).toFixed(0)+'%':'—';
-return `<tr><td class="h">${esc(h)}</td><td><span class="st ${st}">${esc(t({up:'Up',slow:'Slow',down:'Down',wait:'Waiting…'}[st]))}</span></td><td class="n">${last===undefined?'—':last===null?esc(t('Loss')):last.toFixed(0)+' ms'}</td><td class="n">${avg}</td><td class="n">${loss}</td><td>${x?spark(x.s):''}</td><td><button class="rm" title="${esc(t('Remove from favorites'))}" onclick="rmFav(${i})">✕</button></td></tr>`}).join('');
+return `<tr><td class="h">${esc(h)}</td><td><span class="st ${st=='invalid'?'wait':st}">${esc(t({up:'Up',slow:'Slow',down:'Down',wait:'Waiting…',invalid:'Invalid host'}[st]))}</span></td><td class="n">${last===undefined?'—':last===null?esc(t('Loss')):last.toFixed(0)+' ms'}</td><td class="n">${avg}</td><td class="n">${loss}</td><td>${x?spark(x.s):''}</td><td><button class="rm" title="${esc(t('Remove from favorites'))}" onclick="rmFav(${i})">✕</button></td></tr>`}).join('');
 box.innerHTML='<table><thead><tr><th>'+esc(t('Host'))+'</th><th>'+esc(t('Status'))+'</th><th>'+esc(t('Now'))+'</th><th>'+esc(t('Average'))+'</th><th>'+esc(t('Loss'))+'</th><th>'+esc(t('Trend'))+'</th><th></th></tr></thead><tbody>'+rows+'</tbody></table>'}
 function wlAdd(){const i=$('#wladd'),v=i.value.trim();if(!v)return;if(!/^[A-Za-z0-9._:\/?&=%@~+,\[\]-]{1,253}$/.test(v)||v.startsWith('-'))return;if(!favs.includes(v))toggleFav(v);i.value='';i.focus()}
 /* ---- copy a result as Markdown ---- */
@@ -807,7 +815,7 @@ function ansi(s){const esc=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').repla
 return esc(s).replace(/\x1b\[(\d+)m/g,(m,c)=>{let r='';if(c=='0'||c=='22'){r='</span>'.repeat(open);open=0;return r}
 const k={1:'b',31:'r',32:'g',33:'y',2:'d'}[c];if(!k)return '';open++;return `<span class="${k}">`})+'</span>'.repeat(open)}
 async function run(){let state='ok';const values={};let admin=false;$('#f').querySelectorAll('input').forEach(i=>{if(i.name=='_admin')admin=i.checked;else values[i.name]=i.type=='checkbox'?(i.checked?i.dataset.flag:''):i.value});
-ctl=new AbortController();raw='';idle=false;$('#out').textContent='';$('#run').disabled=true;$('#stop').disabled=false;$('#st').textContent=t('Running…');const t0=Date.now();
+ctl=new AbortController();raw='';idle=false;$('#out').textContent='';$('#run').disabled=true;$('#stop').disabled=admin;$('#st').textContent=admin?t('Running with administrator rights (cannot be stopped)…'):t('Running…');const t0=Date.now();
 try{const r=await fetch('/run',{method:'POST',headers:{'X-Token':TOKEN},body:JSON.stringify({cmd:cur.id,values,admin,lang}),signal:ctl.signal});if(!r.ok)state='failed';
 const rd=r.body.getReader(),dc=new TextDecoder();for(;;){const {done,value}=await rd.read();if(done)break;raw+=dc.decode(value,{stream:true});$('#out').innerHTML=ansi(raw);$('#out').scrollTop=1e9}
 $('#st').textContent=fmt('Done in %ss',((Date.now()-t0)/1000).toFixed(1))}catch(e){state=e.name=='AbortError'?'stopped':'failed';$('#st').textContent=e.name=='AbortError'?t('Stopped'):t('Failed')+': '+e}
@@ -853,6 +861,7 @@ document.addEventListener('keydown',e=>{
 const typing=/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)&&e.target.type!='checkbox';
 const palIsOpen=$('#pal').classList.contains('on');
 if((e.metaKey||e.ctrlKey)&&(e.key=='k'||e.key=='K')){e.preventDefault();palIsOpen?palClose():palOpen();return}
+if(palIsOpen&&(e.isComposing||e.keyCode===229))return;   // Enter / arrows that only drive an input-method composition
 if(palIsOpen){if(e.key=='Escape')palClose();else if(e.key=='ArrowDown'){palSel=Math.min(palItems.length-1,palSel+1);renderPal()}else if(e.key=='ArrowUp'){palSel=Math.max(0,palSel-1);renderPal()}else if(e.key=='Enter')palRun(palSel);else return;e.preventDefault();return}
 const helpOpen=$('#help').classList.contains('on'),histOpen=$('#hist').classList.contains('on'),cmpIsOpen=$('#cmp').classList.contains('on');
 if(e.key=='Escape'){if(cmpIsOpen){cmpClose()}else if(helpOpen){toggleHelp(false)}else if(histOpen&&$('#stop').disabled){toggleHist(false)}else if(!$('#stop').disabled){stop()}else if(typing){e.target.blur()}else return;e.preventDefault();return}

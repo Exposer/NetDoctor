@@ -102,16 +102,32 @@ final class Runner: ObservableObject {
         let pipe = Pipe()
         p.standardOutput = pipe; p.standardError = pipe
 
+        // The run is over when the process has exited AND the pipe has been read to the end. Finishing a fixed time
+        // after the exit could drop output still sitting in the pipe (a busy Mac, a large report). A helper that
+        // keeps the pipe open (a background job the script left behind) must not hang the page either, so after
+        // the exit wait at most one second for the end of the stream.
+        let gate = RunGate()
+        let finishOnce: () -> Void = { [weak self] in
+            guard !gate.done else { return }
+            gate.done = true
+            pipe.fileHandleForReading.readabilityHandler = nil
+            self?.finish(code: gate.code)
+        }
         pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
             let d = h.availableData
-            if d.isEmpty { h.readabilityHandler = nil; return }
-            DispatchQueue.main.async { self?.ingest(d) }
+            if d.isEmpty {
+                h.readabilityHandler = nil
+                DispatchQueue.main.async { gate.eof = true; if gate.exited { finishOnce() } }
+                return
+            }
+            DispatchQueue.main.async { self?.ingest(d) }   // data blocks are queued before the EOF block, so they are appended first
         }
-        p.terminationHandler = { [weak self] proc in
-            // wait for the last data to be read
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                pipe.fileHandleForReading.readabilityHandler = nil
-                self?.finish(code: proc.terminationStatus)
+        p.terminationHandler = { proc in
+            DispatchQueue.main.async {
+                gate.code = proc.terminationStatus
+                gate.exited = true
+                if gate.eof { finishOnce() }
+                else { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { finishOnce() } }
             }
         }
         do { try p.run(); process = p }
@@ -217,4 +233,12 @@ final class RunnerStore: ObservableObject {
         if let r = runners[tool.id] { return r }
         let r = Runner(tool: tool); runners[tool.id] = r; return r
     }
+}
+
+/// State of one streaming run, touched only on the main queue.
+private final class RunGate {
+    var exited = false
+    var eof = false
+    var done = false
+    var code: Int32 = 0
 }

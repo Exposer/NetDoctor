@@ -6,6 +6,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Fixed
+- Web UI: runs that use administrator rights no longer offer Stop (or Esc-to-stop). The server can only end the unprivileged `osascript`; the root process cannot be cancelled, so the page used to say Stopped while `fix` / `dnsset` and friends kept changing things. It now says "Running with administrator rights (cannot be stopped)", matching the app.
+- Web UI: when a favourite is a URL (such as `https://example.com/path`) or `host:port`, the Watchlist and Live latency pages now extract the host name before pinging. Such favourites used to be rejected by `/ping` and counted as packet loss, so the Watchlist showed them as Down with a false "is down" notification and Live latency stopped silently; an unusable entry now shows "Invalid host" and Live latency explains why it stopped.
+- Web UI: with an input method (Chinese and others), the Enter that confirms a composition in the command palette (and the arrow keys) no longer fires the highlighted item; the same for the Watchlist add box.
+- App: a run now ends when the process has exited and the pipe has been read to the end (waiting at most one more second, so a background job the script left behind cannot hold the page), instead of a fixed 0.15 s after the exit; the last lines of a long output can no longer be dropped.
+- `netdoctor dnsbench`: the domain argument is validated before `dig` is looked for, so a bad argument gets the same "Invalid domain" message on every machine.
+- `netdoctor`: all temporary files and directories are registered and removed when the script exits normally, is interrupted with Ctrl-C or is terminated (before, only `watch` handled an interrupt and the other commands left temp files behind); `watch` restores the common interrupt handling when it ends.
+- Web UI: tools no longer share icons (Fix problems, Bonjour services, DNS settings, Per-hop loss, Wi-Fi channels and Exposed ports each got their own); `scripts/check.py` now fails on a duplicate icon.
+- Tests: `scripts/test-cli.sh` no longer reports 18 false failures when run as root or on a non-macOS system (the assertions about privileged actions that are skipped as root, and the clock tests that need BSD `date -j`, are now skipped there).
+
 ## [1.4.1] - 2026-11-07
 
 ### Added

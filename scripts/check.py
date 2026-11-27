@@ -178,6 +178,15 @@ for cid in sorted(cli_ids - aliases):
         err("command '%s' appears only once in usage() (needs the Chinese and the English line)" % cid)
 
 # ---------------------------------------------------------------------------------------------
+section("7. web UI icons are unique")
+seen = {}
+for cid, c in web.items():
+    seen.setdefault(c["icon"], []).append(cid)
+for icon, ids in seen.items():
+    if len(ids) > 1:
+        err("tools %s share the icon %s (the sidebar and the command palette become hard to scan)" % (", ".join(ids), icon))
+
+# ---------------------------------------------------------------------------------------------
 print()
 if errors:
     print("%d problem(s):" % len(errors))

@@ -183,10 +183,12 @@ skew_between() { # name, env, low, high
   local out; out=$(PATH="$T/bin:$PATH" NETDOCTOR_SOURCE_ONLY=1 /bin/bash -c "$2; export ND_SKEW ND_AGE; . $ND; clock_skew" </dev/null 2>&1)
   if [ -n "$out" ] && [ "$out" -ge "$3" ] 2>/dev/null && [ "$out" -le "$4" ] 2>/dev/null; then pass; else fail "$1" "skew '$out' not in $3..$4"; fi
 }
+if [ "$(uname)" = Darwin ]; then   # clock_skew parses the Date header with BSD `date -j -f` (macOS only)
 skew_between "clock: accurate server"            "ND_SKEW=0"                -3 3
 skew_between "clock: Mac 3 h ahead"              "ND_SKEW=10800"            10797 10803
 skew_between "clock: Mac 3 h behind"             "ND_SKEW=-10800"           -10803 -10797
 skew_between "clock: cached reply, Age corrects" "ND_SKEW=7200 ND_AGE=7200" -3 3
+fi
 lib "clock: no Date header gives no answer" 0 "[]" "ND_SKEW=; export ND_SKEW; echo \"[\$(clock_skew)]\""
 
 # ---- 7. DHCP (fake ifconfig / ipconfig / route) -----------------------------------------------------
@@ -445,8 +447,10 @@ fxlib() { # name want-rc substring code   (runs with the recording fakes; never 
   [ "$(id -u)" = 0 ] && return 0; : > "$T/fx.log"
   lib "$1" "$2" "$3" "export PATH=$T/fx:\$PATH; sleep() { :; }; $4"
 }
-fxlog_has() { grep -qF -- "$2" "$T/fx.log" && pass || fail "$1" "log: $(tr '\n' ';' < "$T/fx.log")"; }
-fxlog_empty() { [ ! -s "$T/fx.log" ] && pass || fail "$1" "unexpected commands ran: $(tr '\n' ';' < "$T/fx.log")"; }
+# As root fxlib runs nothing (priv would not use sudo), so every assertion about what it recorded is skipped too.
+rootskip() { [ "$(id -u)" = 0 ]; }
+fxlog_has() { rootskip && return 0; grep -qF -- "$2" "$T/fx.log" && pass || fail "$1" "log: $(tr '\n' ';' < "$T/fx.log")"; }
+fxlog_empty() { rootskip && return 0; [ ! -s "$T/fx.log" ] && pass || fail "$1" "unexpected commands ran: $(tr '\n' ';' < "$T/fx.log")"; }
 fxlib "fix_apply: renew DHCP"        0 "" "fix_apply renew_dhcp en0";                 fxlog_has "fix_apply: renew DHCP runs ipconfig" "ipconfig set en0 DHCP"
 fxlib "fix_apply: bad interface"     1 "" "fix_apply renew_dhcp 'en0;ls'";            fxlog_empty "fix_apply: bad interface runs nothing"
 fxlib "fix_apply: empty interface"   1 "" "fix_apply renew_dhcp ''";                  fxlog_empty "fix_apply: empty interface runs nothing"
@@ -622,12 +626,12 @@ fxlib "dns_service: VPN default route, only Wi-Fi has an IP" 0 "Wi-Fi" "default_
 fxlib "dns_service: VPN default route, nothing connected -> empty" 0 "[]" "default_if() { echo utun3; }; ipconfig() { :; }; echo \"[\$(dns_service)]\""
 fxlib "dns_service: a disabled service is never chosen" 0 "[]" "default_if() { echo utun3; }; ipconfig() { [ \"\$2\" = ppp0 ] && echo 10.9.9.9; }; echo \"[\$(dns_service)]\""
 dreset; fxlib "dnsset: VPN only, no guessing" 1 "Could not tell which network service" "$DNSENV; default_if() { echo utun3; }; ipconfig() { :; }; cmd_dnsset 1.1.1.1"
-[ "$(grep -c 'setdnsservers' "$T/fx.log")" = 0 ] && pass || fail "dnsset: must not change anything when the service is unknown" "$(tr '\n' ';' < "$T/fx.log")"
+rootskip || { [ "$(grep -c 'setdnsservers' "$T/fx.log")" = 0 ] && pass || fail "dnsset: must not change anything when the service is unknown" "$(tr '\n' ';' < "$T/fx.log")"; }
 dreset; fxlib "dnsset: sets two servers"  0 "automatic → 1.1.1.1 8.8.8.8" "$DNSENV; cmd_dnsset 1.1.1.1 8.8.8.8"
 fxlog_has "dnsset: calls networksetup once with the servers" "networksetup -setdnsservers Wi-Fi 1.1.1.1 8.8.8.8"
-[ "$(grep -c 'setdnsservers' "$T/fx.log")" = 1 ] && pass || fail "dnsset: servers must not be passed twice" "$(tr '\n' ';' < "$T/fx.log")"
+rootskip || { [ "$(grep -c 'setdnsservers' "$T/fx.log")" = 1 ] && pass || fail "dnsset: servers must not be passed twice" "$(tr '\n' ';' < "$T/fx.log")"; }
 fxlog_has "dnsset: flushes the DNS cache" "dscacheutil -flushcache"
-[ -f "$NH/dns-backup/Wi-Fi" ] && pass || fail "dnsset: writes a backup"
+rootskip || { [ -f "$NH/dns-backup/Wi-Fi" ] && pass || fail "dnsset: writes a backup"; }
 dreset; fxlib "dnsset: commas are accepted" 0 "1.1.1.1 8.8.8.8" "$DNSENV; cmd_dnsset 1.1.1.1,8.8.8.8"
 dreset; fxlib "dnsset: IPv6 is accepted"    0 "2606:4700:4700::1111" "$DNSENV; cmd_dnsset 2606:4700:4700::1111"
 # the backup keeps the FIRST original, even after several changes
@@ -635,15 +639,15 @@ dreset; fxlib "dnsset: first change" 0 "" "$DNSENV; cmd_dnsset 1.1.1.1 >/dev/nul
 fxlib "dnsset: show lists the saved original" 0 "saved original: automatic" "$DNSENV; cmd_dnsset 1.1.1.1 >/dev/null; cmd_dnsset 9.9.9.9 >/dev/null; cmd_dnsset show"
 fxlib "dnsset: restore goes back to automatic" 0 "Restored" "$DNSENV; cmd_dnsset restore"
 fxlog_has "dnsset: restore uses empty" "setdnsservers Wi-Fi empty"
-[ ! -f "$NH/dns-backup/Wi-Fi" ] && pass || fail "dnsset: restore removes the backup"
+rootskip || { [ ! -f "$NH/dns-backup/Wi-Fi" ] && pass || fail "dnsset: restore removes the backup"; }
 dreset; echo "192.168.0.1" > "$DNSST"
 fxlib "dnsset: an existing manual DNS is remembered" 0 "192.168.0.1 → 1.1.1.1" "$DNSENV; cmd_dnsset 1.1.1.1"
 fxlib "dnsset: restore brings the manual DNS back"   0 "Restored \"Wi-Fi\": 192.168.0.1" "$DNSENV; cmd_dnsset restore"
 fxlib "dnsset: restore without backup" 1 "No saved original" "$DNSENV; rm -rf $NH; cmd_dnsset restore"
 dreset; echo "192.168.0.1" > "$DNSST"
 fxlib "dnsset: rolls back when nothing resolves" 1 "going back to the previous setting" "$DNSENV; resolves() { return 1; }; cmd_dnsset 1.1.1.1"
-[ "$(cat "$DNSST")" = "192.168.0.1" ] && pass || fail "dnsset: rollback restored the old servers" "state: $(cat "$DNSST")"
-[ ! -f "$NH/dns-backup/Wi-Fi" ] && pass || fail "dnsset: failed change leaves no backup behind"
+rootskip || { [ "$(cat "$DNSST")" = "192.168.0.1" ] && pass || fail "dnsset: rollback restored the old servers" "state: $(cat "$DNSST")"; }
+rootskip || { [ ! -f "$NH/dns-backup/Wi-Fi" ] && pass || fail "dnsset: failed change leaves no backup behind"; }
 dreset; fxlib "dnsset: auto" 0 "→ automatic" "$DNSENV; echo 1.1.1.1 > $DNSST; cmd_dnsset auto"
 fxlib "dnsset: not an IP"            1 "Not an IP address" "$DNSENV; cmd_dnsset 'bad;host'"
 fxlib "dnsset: injection attempt"    1 "Not an IP address" "$DNSENV; cmd_dnsset '1.1.1.1;ls'"
@@ -663,13 +667,13 @@ dreset; fxlib "dnsset: show without changes" 0 "automatic (from DHCP)" "$DNSENV;
 # dnsbench apply: fake dig (system 100 ms, 1.1.1.1 10 ms, 8.8.8.8 20 ms, 9.9.9.9 30 ms, the rest fail)
 dreset; fxlib "dnsbench: plan only without yes" 0 "Nothing was changed" "$DNSENV; cmd_dnsbench apply"
 fxlib "dnsbench: plan names the two fastest" 0 "Set the DNS of \"Wi-Fi\" to 1.1.1.1 8.8.8.8" "$DNSENV; cmd_dnsbench apply"
-[ ! -s "$DNSST" ] && pass || fail "dnsbench: plan only must not change anything" "state: $(cat "$DNSST")"
+rootskip || { [ ! -s "$DNSST" ] && pass || fail "dnsbench: plan only must not change anything" "state: $(cat "$DNSST")"; }
 dreset; fxlib "dnsbench: yes switches" 0 "automatic → 1.1.1.1 8.8.8.8" "$DNSENV; cmd_dnsbench yes"
-[ "$(cat "$DNSST")" = "1.1.1.1 8.8.8.8" ] && pass || fail "dnsbench: yes sets the two fastest" "state: $(cat "$DNSST")"
+rootskip || { [ "$(cat "$DNSST")" = "1.1.1.1 8.8.8.8" ] && pass || fail "dnsbench: yes sets the two fastest" "state: $(cat "$DNSST")"; }
 dreset; fxlib "dnsbench: without apply it only suggests" 0 "netdoctor dnsbench yes" "$DNSENV; cmd_dnsbench"
-[ ! -s "$DNSST" ] && pass || fail "dnsbench without apply must not change anything"
+rootskip || { [ ! -s "$DNSST" ] && pass || fail "dnsbench without apply must not change anything"; }
 dreset; fxlib "dnsbench: fast system DNS is left alone" 0 "not noticeably slower" "$DNSENV; ND_DIG_SYS=11; export ND_DIG_SYS; cmd_dnsbench yes"
-[ ! -s "$DNSST" ] && pass || fail "dnsbench: nothing to switch must not change anything"
+rootskip || { [ ! -s "$DNSST" ] && pass || fail "dnsbench: nothing to switch must not change anything"; }
 dreset; fxlib "dnsbench: fastest is the system DNS" 0 "already the fastest" "$DNSENV; ND_DIG_SYS=3; export ND_DIG_SYS; cmd_dnsbench yes"
 fxlib "dnsbench: domain argument still works" 0 "DNS benchmark" "$DNSENV; cmd_dnsbench example.org"
 

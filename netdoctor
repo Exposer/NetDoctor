@@ -17,6 +17,24 @@ default_if()  { route -n get default 2>/dev/null | awk '/interface:/{print $2}';
 gateway()     { route -n get default 2>/dev/null | awk '/gateway:/{print $2}'; }
 # 提权: 已是 root 直接执行; 有终端时正常询问密码; 无终端(GUI 调用)或设了 NETDOCTOR_NOSUDO(如 report)用 -n, 避免卡在/弹出密码提示
 priv() { if [ "$(id -u)" = 0 ]; then "$@"; elif [ -t 0 ] && [ -z "${NETDOCTOR_NOSUDO:-}" ]; then sudo "$@"; else sudo -n "$@"; fi; }
+# 临时文件统一登记, 脚本退出 (含 Ctrl-C / 被终止) 时一并清理; 各函数在正常路径上仍会自己删除。
+# 注意 mk_tmp 不能放进 $(...) 里调用 (子 shell 里的登记会丢), 路径通过变量名带回。
+ND_TMPS=""
+mk_tmp() { # mk_tmp 变量名 [mktemp 参数...]
+  local _nd_v=$1 _nd_p; shift
+  _nd_p=$(mktemp "$@") || return 1
+  ND_TMPS="$ND_TMPS
+$_nd_p"
+  printf -v "$_nd_v" '%s' "$_nd_p"
+}
+nd_cleanup() {
+  [ "${BASH_SUBSHELL:-0}" = 0 ] || return 0      # 后台子 shell 退出时不能把还在用的临时文件删掉
+  local _nd_t
+  while IFS= read -r _nd_t; do [ -n "$_nd_t" ] && rm -rf "$_nd_t"; done <<EOF_TMP
+$ND_TMPS
+EOF_TMP
+  ND_TMPS=""
+}
 # 能否提权: root / 有终端 (sudo 会询问密码) / sudo 已缓存凭据。GUI 调用没有终端, 拿不到就别硬跑
 can_priv() { [ "$(id -u)" = 0 ] && return 0; [ -t 0 ] && [ -z "${NETDOCTOR_NOSUDO:-}" ] && return 0; sudo -n true 2>/dev/null; }
 need_admin() { bad "$(L "Administrator rights are required: run  sudo netdoctor $1  in a terminal" "需要管理员权限: 请在终端运行  sudo netdoctor $1")"; }
@@ -168,7 +186,7 @@ cmd_ports() {
   has nc || { bad "$(L "nc (netcat) not found" "未找到 nc (netcat)")"; return 1; }
   if cannot_resolve "$h"; then bad "$(L "Cannot resolve $h; check the host name or DNS (try: netdoctor dns $h)" "无法解析 $h, 检查域名或 DNS (可试: netdoctor dns $h)")"; return 1; fi
   ncopt="-w 2"; if ! nc -G 2 -z 127.0.0.1 9 2>&1 | grep -qiE 'illegal option|invalid option|unknown option'; then ncopt="-G 2 -w 2"; fi
-  tmp=$(mktemp -d); n=0
+  mk_tmp tmp -d || { bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }; n=0
   for p in $list; do
     ( nc -z $ncopt "$h" "$p" >/dev/null 2>&1 && : >"$tmp/$p" ) &
     n=$((n+1)); [ $((n % 40)) -eq 0 ] && wait
@@ -275,13 +293,13 @@ cmd_dnsbench() {
   local extra="" apply=0 yes=0 a top1="" top2="" domains="example.com apple.com baidu.com github.com wikipedia.org"
   for a in "$@"; do case "$a" in apply|--apply) apply=1;; yes|--yes) apply=1; yes=1;; *) extra=$a;; esac; done
   local servers="system 1.1.1.1 8.8.8.8 9.9.9.9 223.5.5.5 119.29.29.29 114.114.114.114 180.76.76.76" tmp s best_line rank=0 avg srv ok n mn
-  has dig || { bad "$(L "dig not found (brew install bind)" "未找到 dig (brew install bind)")"; return 1; }
-  if [ -n "$extra" ]; then
+  if [ -n "$extra" ]; then   # 先校验输入, 再检查依赖: 写错的参数无论在哪台机器上都得到同样的提示
     case "$extra" in *[!A-Za-z0-9.-]*|-*) bad "$(L "Invalid domain: $extra" "域名无效: $extra")"; return 1;; esac
     domains="$domains $extra"
   fi
+  has dig || { bad "$(L "dig not found (brew install bind)" "未找到 dig (brew install bind)")"; return 1; }
   hdr "$(L "DNS benchmark" "DNS 测速") ($(echo $domains | wc -w | tr -d ' ') $(L "domains" "个域名"))"
-  tmp=$(mktemp -d)
+  mk_tmp tmp -d || { bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
   for s in $servers; do
     (
       sum=0; ok=0; n=0; mn=999999; at=""; [ "$s" != system ] && at="@$s"
@@ -426,7 +444,7 @@ cmd_lan() {
   hdr "$(L "Devices on the local network" "局域网设备") ($(int2ip $((net+1))) - $(int2ip $((net+size-1))))"
   echo "$(L "Scanning $((size-1)) addresses on $ifc …" "正在扫描 $ifc 上的 $((size-1)) 个地址 …")"
   popt="-W 1"; [ "$(uname)" = Darwin ] && popt="-t 1"
-  tmp=$(mktemp -t netdoctor-lan)
+  mk_tmp tmp -t netdoctor-lan || { bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
   for ((i=1; i<size; i++)); do
     addr=$(int2ip $((net+i))); [ "$addr" = "$ip" ] && continue
     ( ping -c 1 $popt "$addr" >/dev/null 2>&1 && echo "$addr" >>"$tmp" ) &
@@ -455,7 +473,7 @@ $line"
       END { for (a in nm) print a, mc[a], nm[a] }' | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n)
   local ouif; ouif=$(oui_file)
   # 没有名字的设备: 向网关 (路由器自带的 DNS) 做一次反向解析, 并行, 每个最多等 1 秒
-  local rdir; rdir=$(mktemp -d -t netdoctor-rdns)
+  local rdir; mk_tmp rdir -d -t netdoctor-rdns || { bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
   if has dig; then
     while read -r a2 mac name; do
       [ -z "$a2" ] || [ "$name" != "-" ] && continue
@@ -532,7 +550,7 @@ cmd_doctor() {
     bad "$(L "1/6 Link: no default route (not connected)" "1/6 链路: 没有默认路由 (未联网)")"; FAILS=$((FAILS+1)); verdict=link
   else ok "$(L "1/6 Link: $ifc is the default interface" "1/6 链路: 默认网卡为 $ifc")"; fi
   # Wi-Fi 的详细数据要 system_profiler, 很慢 (十几秒): 放到后台跑, 和后面的检查并行, 最后再收结果
-  if [ -z "${NETDOCTOR_NOWIFI:-}" ] && [ -n "$ifc" ] && [ "$ifc" = "$(wifi_if)" ] && has system_profiler && wftmp=$(mktemp); then
+  if [ -z "${NETDOCTOR_NOWIFI:-}" ] && [ -n "$ifc" ] && [ "$ifc" = "$(wifi_if)" ] && has system_profiler && mk_tmp wftmp; then
     system_profiler SPAirPortDataType >"$wftmp" 2>/dev/null & wfpid=$!
   fi
   # 2. gateway
@@ -770,7 +788,7 @@ cmd_watch() {
   case "$h" in *[!A-Za-z0-9._:-]*|-*) bad "$(L "Invalid host: $h" "主机无效: $h")"; return 1;; esac
   case "$secs" in *[!0-9]*|"") bad "$(L "Seconds must be a number from 5 to 3600" "秒数必须是 5 到 3600 的数字")"; return 1;; esac
   if [ "$((10#$secs))" -lt 5 ] || [ "$((10#$secs))" -gt 3600 ]; then bad "$(L "Seconds must be a number from 5 to 3600" "秒数必须是 5 到 3600 的数字")"; return 1; fi
-  secs=$((10#$secs)); f=$(mktemp) || { bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
+  secs=$((10#$secs)); mk_tmp f || { bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
   hdr "$(L "Watching $h for $secs s (Ctrl-C to stop early)" "监控 $h, 共 $secs 秒 (Ctrl-C 可提前结束)")"
   trap 'stop=1' INT
   local end=$(( $(date +%s) + secs )) t1
@@ -795,7 +813,7 @@ cmd_watch() {
     fi
     t1=$(date +%s); [ "$t1" -le "$now" ] && [ "$stop" = 0 ] && sleep 1   # ping 很快返回才补足 1 秒; 超时的那次本身已经等够了
   done
-  trap - INT
+  trap 'exit 130' INT
   hdr "$(L "Summary" "汇总")"
   watch_summary "$h" <"$f"; rm -f "$f"
 }
@@ -823,7 +841,7 @@ cmd_compare() {
     case "$f" in *.html) bad "$(L "Only .txt reports can be compared (save the report without \"html\"): $f" "只能对比 .txt 报告 (保存时不要加 html): $f")"; return 1;; esac
     head -1 "$f" | grep -q '^netdoctor report\|^# ' || { bad "$(L "Not a netdoctor report: $f" "不是 netdoctor 的报告: $f")"; return 1; }
   done
-  d1=$(mktemp); d2=$(mktemp); compare_norm <"$a" >"$d1"; compare_norm <"$b" >"$d2"
+  mk_tmp d1; mk_tmp d2; compare_norm <"$a" >"$d1"; compare_norm <"$b" >"$d2"
   hdr "$(L "Comparing reports" "对比报告")"
   echo "  $(L "older" "旧"): $a"; echo "  $(L "newer" "新"): $b"
   echo "  $(L "Problems" "问题数"): FAIL $(compare_count '^\[FAIL\]' "$a") → $(compare_count '^\[FAIL\]' "$b"),  WARN $(compare_count '^\[WARN\]' "$a") → $(compare_count '^\[WARN\]' "$b")"
@@ -876,7 +894,7 @@ cmd_tcpping() {
 # ping6 自己没有总超时: 目标不通时会拖很久。后台跑, 到点杀掉; 输出 "丢包% 平均ms" (平均为空表示一个都没回)。
 # 参数: 目标 个数 包大小 (包大小可空) 总超时秒数
 ping6_stats() {
-  local out pid wd f; f=$(mktemp) || return 1
+  local out pid wd f; mk_tmp f || return 1
   ping6 -c "${2:-3}" -i 0.3 -n ${3:+-s "$3"} "$1" >"$f" 2>&1 & pid=$!
   ( sleep "${4:-6}"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 & wd=$!
   wait "$pid" 2>/dev/null; kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
@@ -1244,7 +1262,7 @@ cmd_mtr() {
   local out dest dir rows hop ip
   out=$(traceroute -n -w 1 -q 1 -m 30 "$h" 2>&1)
   dest=$(printf '%s\n' "$out" | mtr_dest)
-  dir=$(mktemp -d -t netdoctor-mtr) || return 1
+  mk_tmp dir -d -t netdoctor-mtr || return 1
   # 每行 "跳数 地址"; 去掉结尾连续的无应答跳 (目的地不通时 traceroute 会一直打 * 到 30 跳)
   printf '%s\n' "$out" | awk '/^ *[0-9]+ /{ip="-"; for(i=2;i<=NF;i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {ip=$i; break}; h[++k]=$1; a[k]=ip}
     END{while(k>0 && a[k]=="-") k--; for(i=1;i<=k;i++) print h[i], a[i]}' >"$dir/hops"
@@ -1582,7 +1600,7 @@ cmd_bonjour() {
   has dns-sd || { bad "$(L "dns-sd not found" "找不到 dns-sd")"; return 1; }
   hdr "$(L "Bonjour / mDNS services on the local network" "局域网 Bonjour / mDNS 服务")"
   local dir pids="" t types
-  dir=$(mktemp -d -t netdoctor-bonjour) || return 1
+  mk_tmp dir -d -t netdoctor-bonjour || return 1
   echo "$(L "Listing service types …" "正在枚举服务类型 …")"
   dns-sd -B _services._dns-sd._udp local >"$dir/meta" 2>&1 & pids=$!
   sleep 2; kill $pids 2>/dev/null; wait $pids 2>/dev/null
@@ -1732,7 +1750,7 @@ cmd_speed() {
     return
   fi
   # 边跑边显示 (网页 / App 里测试要 20-30 秒, 不能到最后才一次性出现), 同时留一份用来解析结论
-  local tmp rc out; tmp=$(mktemp)
+  local tmp rc out; mk_tmp tmp || return 1
   networkQuality -v 2>&1 | tee "$tmp"; rc=${PIPESTATUS[0]}
   out=$(cat "$tmp"); rm -f "$tmp"
   [ "$rc" -eq 0 ] || {
@@ -1939,7 +1957,7 @@ cmd_report() {
   local dir="$HOME/Desktop"; [ -d "$dir" ] && [ -w "$dir" ] || dir="$HOME"   # 没有桌面目录 (或不可写) 就存到主目录
   local ext=txt; [ "$html" = 1 ] && ext=html
   local f="$dir/netdoctor-report-$(date +%Y%m%d-%H%M%S).$ext" gen
-  gen=$(mktemp) || { bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
+  mk_tmp gen || { bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
   if [ "$redact" = 1 ]; then
     local ssid v; REDACT_LITERALS=""
     ssid=$(networksetup -getairportnetwork "$(wifi_if)" 2>/dev/null | sed -n 's/^Current Wi-Fi Network: //p' | head -1)   # 只认这个前缀: 其他输出是错误提示, 不是 SSID
@@ -1950,11 +1968,11 @@ $v";; esac
     done
   fi
   # IPv6 诊断有一串超时探测 (网络不通时最坏约 40 秒): 和其他检查同时在后台跑, 到它的位置再取结果, 报告不因此变慢
-  local v6tmp v6pid; v6tmp=$(mktemp) || { rm -f "$gen"; bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
+  local v6tmp v6pid; mk_tmp v6tmp || { rm -f "$gen"; bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
   cmd_ipv6 >"$v6tmp" 2>&1 & v6pid=$!
   { echo "netdoctor report $(date)"; uname -a; sw_vers
     cmd_doctor; cmd_overview; cmd_dhcp; cmd_quick; cmd_wifi; cmd_dns apple.com; wait "$v6pid" 2>/dev/null; cat "$v6tmp"; cmd_proxy; } >"$gen" 2>&1
-  local txt; txt=$(mktemp) || { rm -f "$gen" "$v6tmp"; bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
+  local txt; mk_tmp txt || { rm -f "$gen" "$v6tmp"; bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
   if [ "$redact" = 1 ]; then
     { echo "# $(L "Personal info hidden (public IP, MAC, Wi-Fi name, host name, search domains)" "已隐藏个人信息 (公网 IP、MAC、Wi-Fi 名称、主机名、搜索域)")"; redact_filter <"$gen"; } >"$txt"
   else
@@ -1976,6 +1994,7 @@ $v";; esac
 # 被当作函数库 source 进来 (自动化测试用): NETDOCTOR_SOURCE_ONLY=1 . ./netdoctor ——只定义函数, 不执行命令分发
 [ -n "${NETDOCTOR_SOURCE_ONLY:-}" ] && { return 0 2>/dev/null || exit 0; }
 
+trap nd_cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 c=${1:-help}; [ $# -gt 0 ] && shift
 case "$c" in
   quick|q) cmd_quick;; doctor|diagnose) cmd_doctor "$@";; tcpping) cmd_tcpping "$@";; overview) cmd_overview;; dhcp) cmd_dhcp;; mtr) cmd_mtr "$@";; watch) cmd_watch "$@";; dnsset) cmd_dnsset "$@";; compare) cmd_compare "$@";; leak) cmd_leak;; channels) cmd_channels;; exposure) cmd_exposure;; bonjour) cmd_bonjour "$@";; ports) cmd_ports "$@";; dnsbench) cmd_dnsbench "$@";; lan) cmd_lan;; ipv6) cmd_ipv6;; captive) cmd_captive;; wifi) cmd_wifi;; dns) cmd_dns "$@";; route) cmd_route "$@";;
