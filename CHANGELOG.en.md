@@ -6,6 +6,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-11-27
+
 ### Fixed
 - Web UI: runs that use administrator rights no longer offer Stop (or Esc-to-stop). The server can only end the unprivileged `osascript`; the root process cannot be cancelled, so the page used to say Stopped while `fix` / `dnsset` and friends kept changing things. It now says "Running with administrator rights (cannot be stopped)", matching the app.
 - Web UI: when a favourite is a URL (such as `https://example.com/path`) or `host:port`, the Watchlist and Live latency pages now extract the host name before pinging. Such favourites used to be rejected by `/ping` and counted as packet loss, so the Watchlist showed them as Down with a false "is down" notification and Live latency stopped silently; an unusable entry now shows "Invalid host" and Live latency explains why it stopped.
