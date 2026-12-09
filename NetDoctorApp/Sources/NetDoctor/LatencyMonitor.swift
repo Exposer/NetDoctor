@@ -28,6 +28,13 @@ final class LatencyMonitor: ObservableObject {
     private let maxSamples = 180
     private var inFlight = false
 
+    static func pingArguments(host: String) -> [String] { ["-c", "1", "-W", "2000", host] }
+
+    static func latency(from output: String) -> Double? {
+        guard let range = output.range(of: #"time[=<][0-9.]+"#, options: .regularExpression) else { return nil }
+        return Double(output[range].dropFirst(5))
+    }
+
     var last: Double? { samples.last?.ms }
     var values: [Double] { samples.compactMap { $0.ms } }
     var avg: Double? { values.isEmpty ? nil : values.reduce(0, +) / Double(values.count) }
@@ -97,8 +104,8 @@ final class LatencyMonitor: ObservableObject {
         DispatchQueue.global().async { [weak self] in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/sbin/ping")
-            p.arguments = ["-c", "1", "-t", "2", host]
-            let pipe = Pipe(); p.standardOutput = pipe; p.standardError = Pipe()
+            p.arguments = Self.pingArguments(host: host)
+            let pipe = Pipe(); p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
             var ms: Double? = nil
             if (try? p.run()) != nil {
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()

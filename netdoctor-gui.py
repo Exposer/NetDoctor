@@ -277,10 +277,26 @@ def tr(lang, s):
 ARG_RE = re.compile(r"^[A-Za-z0-9._:/?&=%@~+,\[\]-]{1,300}$")
 
 HOST_RE = re.compile(r"^[A-Za-z0-9._:-]{1,253}$")
+MAX_REQUEST_BYTES = 65536
+
+
+def request_length(value):
+    """Return a safe Content-Length, or None for malformed/oversized request bodies."""
+    if value is None:
+        return 0
+    value = value.strip()
+    if not re.fullmatch(r"[0-9]+", value):
+        return None
+    try:
+        length = int(value)
+    except ValueError:
+        return None
+    return length if length <= MAX_REQUEST_BYTES else None
 
 def ping_once(host):
     """One ping; returns round-trip time in ms, or None on loss/timeout/missing ping."""
-    flags = ["-c", "1", "-t", "2"] if sys.platform == "darwin" else ["-c", "1", "-W", "2"]
+    # On macOS, -t sets the packet TTL; -W is the response timeout in milliseconds.
+    flags = ["-c", "1", "-W", "2000"] if sys.platform == "darwin" else ["-c", "1", "-W", "2"]
     try:
         out = subprocess.run(["ping"] + flags + [host], stdin=subprocess.DEVNULL, capture_output=True,
                              text=True, timeout=4).stdout
@@ -342,6 +358,18 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
 
+    def _read_json(self):
+        length = request_length(self.headers.get("Content-Length"))
+        if length is None:
+            return None, 413
+        try:
+            body = self.rfile.read(length)
+            if len(body) != length:
+                return None, 400
+            return json.loads(body or b"{}"), None
+        except (OSError, ValueError):
+            return None, 400
+
     def do_GET(self):
         if not self._ok_host(): return self._send(403, "forbidden")
         if self.path.split("?")[0] == "/":
@@ -358,24 +386,26 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._ok_host() or self.headers.get("X-Token") != TOKEN:
             return self._send(403, "forbidden")
+        req, error = self._read_json()
+        if error:
+            message = "request body too large" if error == 413 else "invalid JSON body"
+            return self._send(error, json.dumps({"error": message}), "application/json")
         if self.path == "/quit":
             self._send(200, "bye"); threading.Thread(target=self.server.shutdown, daemon=True).start(); return
         if self.path == "/wifi":
             return self._send(200, json.dumps(wifi_info()), "application/json")
         if self.path == "/ping":
-            try:
-                n = min(int(self.headers.get("Content-Length") or 0), 65536)
-                host = str((json.loads(self.rfile.read(n) or b"{}")).get("host") or "").strip()
-            except Exception:
-                host = ""
+            if not isinstance(req, dict):
+                return self._send(400, json.dumps({"error": "invalid request"}), "application/json")
+            host = str(req.get("host") or "").strip()
             if not HOST_RE.match(host) or host.startswith("-"):
                 return self._send(400, json.dumps({"error": "invalid host"}), "application/json")
             return self._send(200, json.dumps({"ms": ping_once(host)}), "application/json")
         if self.path != "/run": return self._send(404, "not found")
         lang = "en"
         try:
-            n = min(int(self.headers.get("Content-Length") or 0), 65536)
-            req = json.loads(self.rfile.read(n) or b"{}")
+            if not isinstance(req, dict):
+                raise ValueError("invalid request")
             lang = "zh" if req.get("lang") == "zh" else "en"
             spec = BY_ID.get(req.get("cmd"))
             if not spec: raise ValueError(tr(lang, "Unknown command"))
@@ -564,7 +594,7 @@ form{align-items:stretch}
 <div id="pal" onclick="if(event.target===this)palClose()"><div class="box"><input type="text" id="palq" autocomplete="off" spellcheck="false" oninput="palSel=0;renderPal()"><div id="pall"></div></div></div>
 <div id="help" onclick="if(event.target===this)toggleHelp(false)"><div class="box"><h3 id="helph"></h3><table id="helpt"></table><p style="margin:12px 0 0;text-align:right"><button class="btn sec" onclick="toggleHelp(false)" data-i="Close">Close</button></p></div></div>
 <script>
-const TOKEN="__TOKEN__",CMDS=__CMDS__,ZH=__ZH__;let cur=null,ctl=null,raw="",idle=true,lang="en";
+const TOKEN="__TOKEN__",CMDS=__CMDS__,ZH=__ZH__;let cur=null,activeRun=null,raw="",idle=true,lang="en";
 const $=s=>document.querySelector(s);
 try{lang=localStorage.getItem('nd_lang')||(/^zh/i.test(navigator.language)?'zh':'en')}catch(e){lang=/^zh/i.test(navigator.language)?'zh':'en'}
 const t=s=>lang=='zh'&&ZH[s]?ZH[s]:s;
@@ -581,8 +611,8 @@ CMDS.forEach(c=>{const b=document.createElement('button');b.innerHTML=`<span>${c
 {const b=document.createElement('button');b.id='b_ac';b.innerHTML='<span>🔁</span><span class="nl"></span>';b.onclick=showAc;$('#list').append(b)}
 {const b=document.createElement('button');b.id='b_wl';b.innerHTML='<span>📋</span><span class="nl"></span>';b.onclick=showWl;$('#list').append(b)}
 const MAXS=120;let msamples=[],mtimer=null,mbusy=false;
-function leaveViews(){monStop();wfStop();wlStop();const m=document.querySelector('main');m.classList.remove('sp');m.classList.remove('mon');m.classList.remove('wf');m.classList.remove('wl');m.classList.remove('ac')}
-function showMon(){leaveViews();const m=document.querySelector('main');m.classList.add('mon');document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.id=='b_mon'));cur=null;drawMon();renderFavs()}
+function leaveViews(nextId){if(activeRun&&activeRun.command.id!==nextId){if(activeRun.admin){$('#st').textContent=t('Running with administrator rights (cannot be stopped)…');return false}const old=activeRun;activeRun=null;$('#stop').disabled=true;old.controller.abort()}monStop();wfStop();wlStop();const m=document.querySelector('main');m.classList.remove('sp');m.classList.remove('mon');m.classList.remove('wf');m.classList.remove('wl');m.classList.remove('ac');return true}
+function showMon(){if(!leaveViews())return;const m=document.querySelector('main');m.classList.add('mon');document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.id=='b_mon'));cur=null;drawMon();renderFavs()}
 function monToggle(){if(mtimer){monStop()}else{monStart()}}
 /* A favourite or a typed target may be a URL (https://example.com/path) or host:port; ping needs the bare host name. */
 function hostOf(v){v=(v||'').trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i,'').replace(/^[^@\/?#]*@/,'').split(/[\/?#]/)[0];
@@ -613,7 +643,7 @@ g.strokeStyle=acc;g.lineWidth=2;g.lineJoin='round';g.beginPath();let pen=false;
 msamples.forEach((v,i)=>{if(v===null){pen=false;return}const y=T+ph-ph*v/top;if(pen)g.lineTo(X(i),y);else{g.moveTo(X(i),y);pen=true}});g.stroke()}
 /* ---- watchlist: ping every favorite, alert on down/up transitions ---- */
 const WLN=60;let wlrun=false,wlto=null,wlst={},wlLoop=0;const BASE_TITLE=()=>t('NetDoctor Network Diagnostics');
-function showWl(){leaveViews();document.querySelector('main').classList.add('wl');document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.id=='b_wl'));cur=null;renderWl()}
+function showWl(){if(!leaveViews())return;document.querySelector('main').classList.add('wl');document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.id=='b_wl'));cur=null;renderWl()}
 function wlToggle(){wlrun?wlStop():wlStart()}
 function wlStart(){if(wlrun||!favs.length)return;wlrun=true;wlst={};$('#wlgo').textContent=t('Stop');wlTick(++wlLoop)}
 function wlStop(){wlrun=false;wlLoop++;clearTimeout(wlto);const b=$('#wlgo');if(b)b.textContent=t('Start');document.title=BASE_TITLE()}
@@ -646,7 +676,7 @@ const md='### '+cur.icon+' '+cur.label+(args?' — `'+args+'`':'')+'\n\n_'+new D
 navigator.clipboard.writeText(md).then(()=>{$('#st').textContent=t('Copied as Markdown')})}
 /* ---- auto-check: run Diagnose on a schedule (keeps running while you use other pages) ---- */
 let acrun=false,acto=null,acbusy=false,acmin=5,aclog=[],accls=null;
-function showAc(){leaveViews();document.querySelector('main').classList.add('ac');document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.id=='b_ac'));cur=null;renderAc()}
+function showAc(){if(!leaveViews())return;document.querySelector('main').classList.add('ac');document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.id=='b_ac'));cur=null;renderAc()}
 function acToggle(){acrun?acStop():acStart()}
 function acStart(){if(acrun)return;acrun=true;acBadge();acTick()}
 function acStop(){acrun=false;clearTimeout(acto);acBadge();acUpdateTitle();renderAc()}
@@ -691,7 +721,7 @@ function parseSpeed(out){const o=stripAnsi(out),conv=(v,u)=>{v=parseFloat(v);u=(
 const d=o.match(/Downlink capacity:\s*([\d.]+)\s*([KMG])bps/i),u=o.match(/Uplink capacity:\s*([\d.]+)\s*([KMG])bps/i);
 return{dl:d?conv(d[1],d[2]):null,ul:u?conv(u[1],u[2]):null}}
 function spData(){return hist.filter(h=>h.cmd=='speed').map(h=>Object.assign({ts:h.ts},parseSpeed(h.out))).filter(x=>x.dl!==null||x.ul!==null).sort((a,b)=>a.ts-b.ts).slice(-60)}
-function showSp(){leaveViews();document.querySelector('main').classList.add('sp');document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.id=='b_sp'));cur=null;drawSp()}
+function showSp(){if(!leaveViews())return;document.querySelector('main').classList.add('sp');document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.id=='b_sp'));cur=null;drawSp()}
 async function spRun(){if(spbusy)return;spbusy=true;$('#spgo').disabled=true;$('#spmsg').textContent=t('Testing… (about 20 s)');const t0=Date.now();let out='',st='ok';
 try{const r=await fetch('/run',{method:'POST',headers:{'X-Token':TOKEN},body:JSON.stringify({cmd:'speed',values:{},admin:false,lang})});if(!r.ok)st='failed';out=await r.text()}catch(e){st='failed';out=String(e)}
 const v=parseSpeed(out);if(v.dl===null&&v.ul===null)st='failed';
@@ -729,7 +759,7 @@ function palRun(n){const i=palItems[n];palClose();if(i)setTimeout(i.run,0)}
 window.addEventListener('resize',()=>{const m=document.querySelector('main');if(m.classList.contains('sp'))drawSp();if(m.classList.contains('mon'))drawMon();if(m.classList.contains('wf'))drawWf()});
 /* ---- Wi-Fi signal ---- */
 let wsamples=[],wrun=false,wto=null,wmeta={};
-function showWf(){leaveViews();const m=document.querySelector('main');m.classList.add('wf');document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.id=='b_wf'));cur=null;drawWf();renderFavs()}
+function showWf(){if(!leaveViews())return;const m=document.querySelector('main');m.classList.add('wf');document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.id=='b_wf'));cur=null;drawWf();renderFavs()}
 function wfToggle(){wrun?wfStop():wfStart()}
 function wfStart(){if(wrun)return;wrun=true;$('#wgo').textContent=t('Stop');wfLoop()}
 function wfStop(){wrun=false;clearTimeout(wto);$('#wgo').textContent=t('Start')}
@@ -802,27 +832,26 @@ CMDS.forEach(c=>{$('#b_'+c.id+' .nl').textContent=t(c.label)});
 $('#lang').textContent='🌐 '+(lang=='zh'?'English':'中文');if(idle)$('#out').textContent=t(INTRO);
 applyTheme();renderFavs();if($('#hist').classList.contains('on'))renderHist();if(document.querySelector('main').classList.contains('wf'))drawWf();if(document.querySelector('main').classList.contains('wl'))renderWl();$('#stop').title='Esc';$('#histbtn').title='h';$('#lang').title='l';$('#theme').title='t';$('#helpbtn').title='?';if(cur)pick(cur.id,true,true)}
 function toggleLang(){lang=lang=='zh'?'en':'zh';try{localStorage.setItem('nd_lang',lang)}catch(e){}applyLang()}
-function pick(id,keep,nofocus){leaveViews();const busy=!!($('#run')&&$('#run').disabled);
+function pick(id,keep,nofocus){if(!leaveViews(id))return;const busy=!!activeRun;
 // 切换到另一个工具时清掉上一个工具的输出, 避免 Diagnose 标题下显示别的工具的结果 (运行中或同一工具重绘时保留)
 if(!keep&&!busy&&(!cur||cur.id!=id)){raw='';idle=true;$('#out').textContent=t(INTRO);$('#st').textContent=''}
 const old={};if(keep)document.querySelectorAll('#f input').forEach(i=>{old[i.name]=i.type=='checkbox'?i.checked:i.value});cur=CMDS.find(c=>c.id==id);document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.id=='b_'+id));
 $('#t').textContent=cur.icon+' '+t(cur.label);$('#d').textContent=t(cur.desc);const f=$('#f');f.innerHTML='';
 cur.inputs.forEach(i=>{if(i.flag){const fl=document.createElement('label');fl.className='chk';const fx=document.createElement('input');fx.type='checkbox';fx.name=i.name;fx.dataset.flag=i.flag;fx.checked=(keep&&old[i.name]!==undefined)?!!old[i.name]:false;fl.append(fx,document.createTextNode(t(i.label)));f.append(fl);return}const l=document.createElement('label');l.textContent=t(i.label)+(i.req?' *':'');const x=document.createElement('input');x.type='text';x.name=i.name;x.placeholder=t(i.ph||'');x.value=(keep&&old[i.name]!==undefined)?old[i.name]:(i.def||'');if(FAVN.includes(i.name)){x.setAttribute('list','favlist');x.setAttribute('spellcheck','false');const star=document.createElement('button');star.type='button';star.className='star';star.onclick=()=>toggleFav(x.value);x.addEventListener('input',renderFavs);const w=document.createElement('span');w.className='fw';w.append(x,star);l.append(w)}else l.append(x);f.append(l)});
 if(cur.admin===true||cur.admin==='optional'){const l=document.createElement('label');l.className='chk';l.innerHTML=`<input type="checkbox" name="_admin" ${cur.admin===true?'checked disabled':''}>${t('Requires administrator rights')}${cur.admin===true?'':' '+t('(fuller details)')}`;f.append(l);if(keep&&old._admin!==undefined&&cur.admin!==true)l.querySelector('input').checked=old._admin}
-const r=document.createElement('button');r.className='btn';r.id='run';r.textContent=t('Run');r.title=MOD+'+Enter';r.type='submit';f.append(r);
+const r=document.createElement('button');r.className='btn';r.id='run';r.textContent=t('Run');r.title=MOD+'+Enter';r.type='submit';r.disabled=busy;f.append(r);
 f.onsubmit=e=>{e.preventDefault();run()};const first=f.querySelector('input[type=text]');renderFavs();first&&!nofocus&&first.focus()}
 function ansi(s){const esc=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');let open=0,o='';
 return esc(s).replace(/\x1b\[(\d+)m/g,(m,c)=>{let r='';if(c=='0'||c=='22'){r='</span>'.repeat(open);open=0;return r}
 const k={1:'b',31:'r',32:'g',33:'y',2:'d'}[c];if(!k)return '';open++;return `<span class="${k}">`})+'</span>'.repeat(open)}
-async function run(){let state='ok';const values={};let admin=false;$('#f').querySelectorAll('input').forEach(i=>{if(i.name=='_admin')admin=i.checked;else values[i.name]=i.type=='checkbox'?(i.checked?i.dataset.flag:''):i.value});
-ctl=new AbortController();raw='';idle=false;$('#out').textContent='';$('#run').disabled=true;$('#stop').disabled=admin;$('#st').textContent=admin?t('Running with administrator rights (cannot be stopped)…'):t('Running…');const t0=Date.now();
-try{const r=await fetch('/run',{method:'POST',headers:{'X-Token':TOKEN},body:JSON.stringify({cmd:cur.id,values,admin,lang}),signal:ctl.signal});if(!r.ok)state='failed';
-const rd=r.body.getReader(),dc=new TextDecoder();for(;;){const {done,value}=await rd.read();if(done)break;raw+=dc.decode(value,{stream:true});$('#out').innerHTML=ansi(raw);$('#out').scrollTop=1e9}
-$('#st').textContent=fmt('Done in %ss',((Date.now()-t0)/1000).toFixed(1))}catch(e){state=e.name=='AbortError'?'stopped':'failed';$('#st').textContent=e.name=='AbortError'?t('Stopped'):t('Failed')+': '+e}
-$('#run').disabled=false;$('#stop').disabled=true;
-const mc=raw.match(/\[(?:exit code|退出码) (\d+)\]/);if(mc&&mc[1]!='0'&&state=='ok')state='failed';
-addHist({cmd:cur.id,values,admin,state,sec:+((Date.now()-t0)/1000).toFixed(1),out:raw})}
-function stop(){ctl&&ctl.abort()}
+async function run(){if(activeRun||!cur||!$('#run'))return;let state='ok';const values={};let admin=false;$('#f').querySelectorAll('input').forEach(i=>{if(i.name=='_admin')admin=i.checked;else values[i.name]=i.type=='checkbox'?(i.checked?i.dataset.flag:''):i.value});
+const current={command:cur,values:Object.assign({},values),admin,controller:new AbortController(),output:'',startedAt:Date.now()};activeRun=current;raw='';idle=false;$('#out').textContent='';$('#run').disabled=true;$('#stop').disabled=admin;$('#st').textContent=admin?t('Running with administrator rights (cannot be stopped)…'):t('Running…');
+try{const r=await fetch('/run',{method:'POST',headers:{'X-Token':TOKEN},body:JSON.stringify({cmd:current.command.id,values:current.values,admin:current.admin,lang}),signal:current.controller.signal});if(!r.ok)state='failed';
+const rd=r.body.getReader(),dc=new TextDecoder();for(;;){const {done,value}=await rd.read();if(done)break;current.output+=dc.decode(value,{stream:true});if(activeRun===current){raw=current.output;$('#out').innerHTML=ansi(raw);$('#out').scrollTop=1e9}}current.output+=dc.decode()}catch(e){state=e.name=='AbortError'?'stopped':'failed';current.error=e}
+const sec=+((Date.now()-current.startedAt)/1000).toFixed(1),mc=current.output.match(/\[(?:exit code|退出码) (\d+)\]/);if(mc&&mc[1]!='0'&&state=='ok')state='failed';
+if(activeRun===current){raw=current.output;$('#out').innerHTML=ansi(raw);$('#st').textContent=state=='ok'?fmt('Done in %ss',sec.toFixed(1)):state=='stopped'?t('Stopped'):t('Failed')+(current.error?': '+current.error:'');$('#run').disabled=false;$('#stop').disabled=true;activeRun=null}
+addHist({cmd:current.command.id,values:current.values,admin:current.admin,state,sec,out:current.output})}
+function stop(){if(activeRun)activeRun.controller.abort()}
 const plain=()=>raw.replace(/\x1b\[\d+m/g,'');
 function copy(){navigator.clipboard.writeText(plain());$('#st').textContent=t('Copied')}
 function save(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([plain()]));a.download=`netdoctor-${cur?cur.id:'out'}-${Date.now()}.txt`;a.click()}

@@ -31,13 +31,16 @@ jobs:
           bash -n scripts/test-cli.sh
           bash -n scripts/package-app.sh
           bash -n scripts/release-notes.sh
-          python3 -m py_compile netdoctor-gui.py scripts/check.py
+          python3 -m py_compile netdoctor-gui.py scripts/check.py scripts/test-gui.py
 
       - name: Consistency checks (tools, translations, links, version, changelog)
         run: python3 scripts/check.py
 
       - name: CLI tests (hermetic, no network)
         run: /bin/bash scripts/test-cli.sh
+
+      - name: GUI helper tests (hermetic, no network)
+        run: python3 scripts/test-gui.py
 
       - name: App unit tests (health history logic)
         run: cd NetDoctorApp && swift test

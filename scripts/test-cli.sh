@@ -72,6 +72,13 @@ NETDOCTOR_LANG=zh expect "zh: ports error is Chinese" 1 "端口超出范围" /bi
 # source-only mode must define functions and run nothing
 expect "source-only runs nothing"   0 ""                    /bin/bash -c "NETDOCTOR_SOURCE_ONLY=1; . $ND; type host_matches >/dev/null"
 
+# ---- macOS ping timeouts are -W; -t sets TTL ---------------------------------------------------
+printf '#!/bin/sh\necho "$*" >> "$ND_PING_ARGS"\necho "3 packets transmitted, 3 packets received, 0.0%% packet loss"\necho "round-trip min/avg/max/stddev = 1.000/2.000/3.000/0.1 ms"\n' > "$T/bin/ping"; chmod +x "$T/bin/ping"
+: > "$T/ping-args"
+lib "ping_stats uses wait timeout, not TTL" 0 "ping-timeout-ok" "ND_PING_ARGS='$T/ping-args'; export ND_PING_ARGS; ping_stats 1.1.1.1 3 >/dev/null; grep -q -- '-W 3000' \"\$ND_PING_ARGS\" && ! grep -q -- ' -t ' \"\$ND_PING_ARGS\" && echo ping-timeout-ok"
+: > "$T/ping-args"
+lib "MTU probes use a wait timeout, not TTL" 0 "ping-timeout-ok" "ND_PING_ARGS='$T/ping-args'; export ND_PING_ARGS; cannot_resolve() { return 1; }; cmd_mtu 1.1.1.1 >/dev/null; grep -q -- '-W 3000' \"\$ND_PING_ARGS\" && ! grep -q -- ' -t ' \"\$ND_PING_ARGS\" && echo ping-timeout-ok"
+
 # ---- 2. host name matching (tls) -------------------------------------------------------------------
 t() { lib "host_matches: $1 vs ${*:3}" "$2" "" "host_matches $(printf '%q ' "$1" "${@:3}")"; }
 t www.example.com   0 "*.example.com"
