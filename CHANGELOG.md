@@ -6,6 +6,17 @@
 
 ## [未发布]
 
+### 修复
+- `netdoctor overview` / `netdoctor wifi`:未连接 Wi-Fi、Wi-Fi 被关掉,或程序没有定位权限时,`networksetup` 会把错误提示写到标准输出(如 `You are not associated with an AirPort network.` / `AuthorizationCreate() failed: -60008`),以前这些提示会被当成网络名显示(网页 / App 里尤其常见)。现在只有 `Current Wi-Fi Network: ` 这种真正的应答才当作名称,读不到时说明"未连接 / Wi-Fi 已关闭 / 没有定位权限"(App / 网页里运行时会看到,和 `report redact` 的处理一致)。
+- `netdoctor ping` / `port` / `http`:和其他命令一样校验输入了。主机写错(`netdoctor ping 'x;ls'`)或以 `-` 开头时给出明确的"主机无效 / 不是网址",不会再被传给 `ping` / `nc` / `curl` 当选项;`http` 的网址在传给 curl 前加了 `--`;`ping` 的次数也要求是 1-3600 的数字(以前 `ping -c abc` 之类只看到 ping 自己的报错)。
+- `netdoctor tls`:主机名以点开头(`.example.com`)或含连续两个点时不再算匹配 `*.example.com` 证书。
+- `netdoctor watch`:中途按 Ctrl-C 时, 被打断的那一次 ping 不再记成丢包 (以前汇总里会多一条 100% 的丢包); 每秒的额外进程从约 7 个降到约 2 个——毫秒数改用 bash 自己的字符串解析(不再启动 `sed` / `head`),10 秒的平均值只在打印时算一次(不再每个有应答的采样都调用一次 `awk`),循环里每个周期只读一次系统时间(缺 1 秒用 bash 内置的 `SECONDS` 判断,不再多调一次 `date`)。计时仍按挂钟时间,断线 / 恢复 / 汇总的行为不变。
+- 网页界面:localStorage 被整体禁用(隐私模式、Safari 禁用网站数据)时,保存历史不再把内存里的历史一条条清空;现在只有真的超出容量时才逐条丢掉最旧的记录。
+- 网页界面:点击的历史记录对应的工具已经不存在(旧版本存的记录)时不再抛错,只显示当时的输出,并提示"这个工具已经不存在"。
+
+### 测试
+- `scripts/test-cli.sh` 新增 21 项:Wi-Fi 名称解析(`wifi_name` 只认真正的应答)、`overview` / `wifi` 不会把错误提示当网络名、`ping` / `port` / `http` 的输入校验、`host_matches` 对点开头主机名、`watch` 的 `ping_ms_of` / `mean_of` 辅助函数。共 450 项。
+
 ## [1.4.2] - 2026-11-27
 
 ### 修复

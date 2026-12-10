@@ -6,6 +6,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Fixed
+- `netdoctor overview` and `netdoctor wifi`: when Wi-Fi is not associated, Wi-Fi is switched off, or the program has no Location permission, `networksetup` writes its hint to standard output (such as `You are not associated with an AirPort network.` / `AuthorizationCreate() failed: -60008`), and that hint used to be displayed as the network name (this happens often inside the web UI / app). Only the real `Current Wi-Fi Network: ` reply counts as a name now; when there is none the tool says "not associated, Wi-Fi is off, or no Location permission" (the same reading `report redact` already used).
+- `netdoctor ping` / `port` / `http`: their input is validated like every other command's. A malformed host (`netdoctor ping 'x;ls'`) or one beginning with `-` now gets a clear "Invalid host / Not a URL" message instead of being handed to `ping` / `nc` / `curl` as an option; `http` also passes `--` before the URL to curl; and `ping`'s count must be a number from 1 to 3600 (before, `ping -c abc` only showed ping's own error).
+- `netdoctor tls`: a host name beginning with a dot (`.example.com`) or containing two dots in a row no longer counts as a match for a `*.example.com` certificate.
+- `netdoctor watch`: interrupting it with Ctrl-C no longer records the interrupted ping as a lost packet (a 100% entry used to appear in the summary); about 5 forks per sample less — the milliseconds are parsed with bash's own string handling (no `sed` / `head`), the ten-second average is computed once when it is printed (not once per answered sample), and the loop reads the clock once per cycle (the one-second gap is measured with bash's built-in `SECONDS`). Timing is still wall-clock, so drop / recovery / summary behaviour is unchanged.
+- Web UI: saving the history no longer empties the history in memory when localStorage is blocked as a whole (private browsing, Safari with website data disabled); only a real quota overflow drops the oldest entries now.
+- Web UI: clicking a history record whose tool no longer exists (entries stored by an older version) no longer throws; it shows the recorded output and says the tool no longer exists.
+
+### Tests
+- `scripts/test-cli.sh` gained 21 checks: the Wi-Fi name parsing (`wifi_name` accepts only the real reply), `overview` / `wifi` never show a hint as the network name, input validation for `ping` / `port` / `http`, `host_matches` and a dotted host name, and the `watch` helpers `ping_ms_of` / `mean_of` (450 in total).
+
 ## [1.4.2] - 2026-11-27
 
 ### Fixed
