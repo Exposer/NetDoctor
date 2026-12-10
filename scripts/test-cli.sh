@@ -61,6 +61,10 @@ expect "ping: bad host"               1 "Invalid host"  /bin/bash $ND ping 'x;ls
 expect "ping: a dash host is not an option" 1 "Invalid host" /bin/bash $ND ping -c5
 expect "ping: count not a number"    1 "Count must be" /bin/bash $ND ping 1.1.1.1 abc
 expect "ping: count 0"               1 "Count must be" /bin/bash $ND ping 1.1.1.1 0
+lib "ping: wrapped oversized count is refused" 1 "Count must be" "ping() { echo called; }; cmd_ping 1.1.1.1 18446744073709551617"
+lib "ping: zero-padded count is decimal" 0 "-c 80 1.1.1.1" "ping() { echo \"\$*\"; }; cmd_ping 1.1.1.1 00080"
+lib "port: wrapped oversized number is refused" 1 "Port must be" "nc() { echo called; }; cmd_port 127.0.0.1 18446744073709551617"
+lib "port: zero-padded number is decimal" 0 "127.0.0.1:80 open" "nc() { echo \"\$*\"; return 0; }; cmd_port 127.0.0.1 00080"
 expect "port: bad host"              1 "Invalid host" /bin/bash $ND port 'x;ls' 443
 expect "port: a dash host is not an option" 1 "Invalid host" /bin/bash $ND port -x 443
 expect "http: a dash URL is not an option" 1 "Not a URL" /bin/bash $ND http -K/tmp/x
@@ -693,6 +697,9 @@ dreset; echo "192.168.0.1" > "$DNSST"
 fxlib "dnsset: rolls back when nothing resolves" 1 "going back to the previous setting" "$DNSENV; resolves() { return 1; }; cmd_dnsset 1.1.1.1"
 rootskip || { [ "$(cat "$DNSST")" = "192.168.0.1" ] && pass || fail "dnsset: rollback restored the old servers" "state: $(cat "$DNSST")"; }
 rootskip || { [ ! -f "$NH/dns-backup/Wi-Fi" ] && pass || fail "dnsset: failed change leaves no backup behind"; }
+dreset; : > "$T/fx.log"; : > "$T/notdir"
+lib "dnsset: backup failure refuses to change DNS" 1 "Could not save the original DNS" "PATH=$T/fx:\$PATH; can_priv() { return 0; }; priv() { \"\$@\"; }; $DNSENV; NETDOCTOR_HOME=$T/notdir; export NETDOCTOR_HOME; cmd_dnsset 1.1.1.1"
+fxlog_empty "dnsset: no change is attempted when backup fails"
 dreset; fxlib "dnsset: auto" 0 "→ automatic" "$DNSENV; echo 1.1.1.1 > $DNSST; cmd_dnsset auto"
 fxlib "dnsset: not an IP"            1 "Not an IP address" "$DNSENV; cmd_dnsset 'bad;host'"
 fxlib "dnsset: injection attempt"    1 "Not an IP address" "$DNSENV; cmd_dnsset '1.1.1.1;ls'"

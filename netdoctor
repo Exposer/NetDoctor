@@ -289,7 +289,12 @@ cmd_dnsset() {
       bad "$(L "Restoring failed (wrong password or no admin rights)" "还原失败 (密码错误或没有管理员权限)")"; return 1;;
     auto) new="";;
   esac
-  if [ ! -f "$bk" ]; then mkdir -p "$(dirname "$bk")" 2>/dev/null && printf '%s\n' "$cur" >"$bk" && created=1; fi
+  if [ ! -f "$bk" ]; then
+    if ! mkdir -p "$(dirname "$bk")" 2>/dev/null || ! printf '%s\n' "$cur" >"$bk"; then
+      bad "$(L "Could not save the original DNS settings; nothing was changed." "无法保存原 DNS 设置, 未做任何修改。")"; return 1
+    fi
+    created=1
+  fi
   if ! dns_apply "$svc" $new; then [ "$created" = 1 ] && rm -f "$bk"; bad "$(L "Setting DNS failed (wrong password or no admin rights)" "设置 DNS 失败 (密码错误或没有管理员权限)")"; return 1; fi
   sleep 1
   if [ -n "$new" ] && ! { resolves apple.com || resolves baidu.com; }; then
@@ -1680,17 +1685,20 @@ cmd_ping() {
   [ -z "$h" ] && { echo "$(L "Usage: netdoctor ping <host> [count]" "用法: netdoctor ping <主机> [次数]")"; return 1; }
   case "$h" in *[!A-Za-z0-9._:-]*|-*) bad "$(L "Invalid host: $h" "主机无效: $h")"; return 1;; esac
   case "$n" in ""|*[!0-9]*) bad "$(L "Count must be a number from 1 to 3600" "次数必须是 1-3600 的数字")"; return 1;; esac
-  if [ "$((10#$n))" -lt 1 ] || [ "$((10#$n))" -gt 3600 ]; then bad "$(L "Count must be a number from 1 to 3600" "次数必须是 1-3600 的数字")"; return 1; fi
-  ping -c "$((10#$n))" "$h"
+  if [ "${#n}" -gt 18 ] || [ "$((10#$n))" -lt 1 ] || [ "$((10#$n))" -gt 3600 ]; then bad "$(L "Count must be a number from 1 to 3600" "次数必须是 1-3600 的数字")"; return 1; fi
+  n=$((10#$n))
+  ping -c "$n" "$h"
 }
 
 cmd_port() {
+  local h=${1:-} p=${2:-}
   [ $# -lt 2 ] && { echo "$(L "Usage: netdoctor port <host> <port>" "用法: netdoctor port <主机> <端口>")"; return 1; }
-  case "$1" in *[!A-Za-z0-9._:-]*|-*) bad "$(L "Invalid host: $1" "主机无效: $1")"; return 1;; esac
-  case "$2" in ''|*[!0-9]*) bad "$(L "Port must be a number between 1 and 65535" "端口必须是 1-65535 的数字")"; return 1;; esac
-  if [ "$2" -lt 1 ] || [ "$2" -gt 65535 ]; then bad "$(L "Port must be a number between 1 and 65535" "端口必须是 1-65535 的数字")"; return 1; fi
-  if nc -vz -G 5 "$1" "$2" 2>&1; then ok "$(L "$1:$2 open" "$1:$2 开放")"
-  else bad "$(L "$1:$2 unreachable (closed / firewall / routing)" "$1:$2 不通 (关闭/防火墙/路由)")"; return 1; fi
+  case "$h" in *[!A-Za-z0-9._:-]*|-*) bad "$(L "Invalid host: $h" "主机无效: $h")"; return 1;; esac
+  case "$p" in ''|*[!0-9]*) bad "$(L "Port must be a number between 1 and 65535" "端口必须是 1-65535 的数字")"; return 1;; esac
+  if [ "${#p}" -gt 18 ] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ]; then bad "$(L "Port must be a number between 1 and 65535" "端口必须是 1-65535 的数字")"; return 1; fi
+  p=$((10#$p))
+  if nc -vz -G 5 "$h" "$p" 2>&1; then ok "$(L "$h:$p open" "$h:$p 开放")"
+  else bad "$(L "$h:$p unreachable (closed / firewall / routing)" "$h:$p 不通 (关闭/防火墙/路由)")"; return 1; fi
 }
 
 cmd_http() {
