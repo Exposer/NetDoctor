@@ -178,10 +178,16 @@ cmd_ports() {
            if [ -z "$a" ] || [ -z "$b" ] || [ -n "${b//[0-9]/}" ]; then bad "$(L "Invalid port list: $spec" "端口列表无效: $spec")"; return 1; fi ;;
       *)   a=$tok; b=$tok ;;
     esac
+    if [ "${#a}" -gt 18 ] || [ "${#b}" -gt 18 ]; then bad "$(L "Port out of range (1-65535): $tok" "端口超出范围 (1-65535): $tok")"; return 1; fi
     a=$((10#$a)); b=$((10#$b))
     if [ "$a" -lt 1 ] || [ "$b" -gt 65535 ]; then bad "$(L "Port out of range (1-65535): $tok" "端口超出范围 (1-65535): $tok")"; return 1; fi
     if [ "$a" -gt "$b" ]; then bad "$(L "Invalid port range (start is greater than end): $tok" "端口范围无效 (起始大于结束): $tok")"; return 1; fi
-    i=$a; while [ "$i" -le "$b" ]; do list="$list $i"; i=$((i+1)); n=$((n+1)); if [ "$n" -gt 1024 ]; then bad "$(L "Too many ports (max 1024 per run)" "端口过多 (每次最多 1024 个)")"; return 1; fi; done
+    i=$a; while [ "$i" -le "$b" ]; do
+      case " $list " in *" $i "*) ;;   # 同一端口写两次只测一次, 否则开放/关闭计数会对不上
+        *) list="$list $i"; n=$((n+1)); if [ "$n" -gt 1024 ]; then bad "$(L "Too many ports (max 1024 per run)" "端口过多 (每次最多 1024 个)")"; return 1; fi;;
+      esac
+      i=$((i+1))
+    done
   done
   has nc || { bad "$(L "nc (netcat) not found" "未找到 nc (netcat)")"; return 1; }
   if cannot_resolve "$h"; then bad "$(L "Cannot resolve $h; check the host name or DNS (try: netdoctor dns $h)" "无法解析 $h, 检查域名或 DNS (可试: netdoctor dns $h)")"; return 1; fi
@@ -436,7 +442,7 @@ cmd_lan() {
   ipi=$(ip2int "$ip"); net=$(( ipi & mask )); size=$(( (~mask) & 0xffffffff ))
   if [ "$size" -gt 1023 ]; then   # 大于 /22 的网段只扫本机所在的 /24, 避免扫描过久
     warn "$(L "Subnet is larger than /22; scanning only this Mac's /24" "子网大于 /22, 仅扫描本机所在的 /24")"
-    net=$(( ipi & 0xffffff00 )); size=255
+    net=$(( ipi & 0xffffff00 )); size=255; mask=4294967040   # mask must narrow to /24 too: the device filter below compares (ip & mask) with the truncated net, otherwise every device on a > /22 subnet is filtered out
   fi
   selfmac=$(ifconfig "$ifc" 2>/dev/null | awk '/ether /{print $2; exit}')
   # 没有"本地网络"权限的进程 (网页 / App 里运行) 读到的是占位 MAC 02:00:00:00:00:00, 不是真的
@@ -787,14 +793,14 @@ cmd_watch() {
   local h=${1:-1.1.1.1} secs=${2:-60} i=0 now out ms streak=0 down_at="" alerted=0 stop=0 f recent_ok=0 recent_n=0 recent_sum=0
   case "$h" in *[!A-Za-z0-9._:-]*|-*) bad "$(L "Invalid host: $h" "主机无效: $h")"; return 1;; esac
   case "$secs" in *[!0-9]*|"") bad "$(L "Seconds must be a number from 5 to 3600" "秒数必须是 5 到 3600 的数字")"; return 1;; esac
-  if [ "$((10#$secs))" -lt 5 ] || [ "$((10#$secs))" -gt 3600 ]; then bad "$(L "Seconds must be a number from 5 to 3600" "秒数必须是 5 到 3600 的数字")"; return 1; fi
+  if [ "${#secs}" -gt 18 ] || [ "$((10#$secs))" -lt 5 ] || [ "$((10#$secs))" -gt 3600 ]; then bad "$(L "Seconds must be a number from 5 to 3600" "秒数必须是 5 到 3600 的数字")"; return 1; fi
   secs=$((10#$secs)); mk_tmp f || { bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
   hdr "$(L "Watching $h for $secs s (Ctrl-C to stop early)" "监控 $h, 共 $secs 秒 (Ctrl-C 可提前结束)")"
   trap 'stop=1' INT
   local end=$(( $(date +%s) + secs )) t1
   while [ "$(date +%s)" -lt "$end" ] && [ "$stop" = 0 ]; do   # 按挂钟时间计时: 目标不通时每次 ping 要等超时, 按次数会远远超过设定的秒数
     i=$((i+1)); now=$(date +%s)
-    out=$(ping -c 1 -W 1000 "$h" 2>/dev/null); ms=$(printf '%s' "$out" | sed -n 's/.*time=\([0-9.]*\) ms.*/\1/p' | head -1)
+    out=$(ping -c 1 -W 1000 "$h" 2>/dev/null); ms=$(printf '%s' "$out" | sed -n 's/.*time[=<]\([0-9.]*\) ms.*/\1/p' | head -1)
     recent_n=$((recent_n+1))
     if [ -n "$ms" ]; then
       echo "$now $ms" >>"$f"; recent_ok=$((recent_ok+1)); recent_sum=$(awk -v a="$recent_sum" -v b="$ms" 'BEGIN{print a+b}')
@@ -856,7 +862,7 @@ cmd_tcpping() {
   if [ -z "$h" ] || [ -z "$p" ]; then echo "$(L "Usage: netdoctor tcpping <host> <port> [count]" "用法: netdoctor tcpping <主机> <端口> [次数]")"; return 1; fi
   case "$h" in *[!A-Za-z0-9._:-]*|-*) bad "$(L "Invalid host: $h" "主机无效: $h")"; return 1;; esac
   case "$p$n" in *[!0-9]*|"") bad "$(L "Port and count must be numbers" "端口和次数必须是数字")"; return 1;; esac
-  if [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ] || [ "$((10#$n))" -lt 1 ] || [ "$((10#$n))" -gt 100 ]; then bad "$(L "Port must be 1-65535 and count 1-100" "端口范围 1-65535, 次数范围 1-100")"; return 1; fi
+  if [ "${#p}" -gt 18 ] || [ "${#n}" -gt 18 ] || [ "$((10#$p))" -lt 1 ] || [ "$((10#$p))" -gt 65535 ] || [ "$((10#$n))" -lt 1 ] || [ "$((10#$n))" -gt 100 ]; then bad "$(L "Port must be 1-65535 and count 1-100" "端口范围 1-65535, 次数范围 1-100")"; return 1; fi
   has perl || { bad "$(L "perl not found" "未找到 perl")"; return 1; }
   hdr "$(L "TCP connect latency to $h:$p" "到 $h:$p 的 TCP 连接延迟")"
   # 注意: 不用 IO::Socket::INET 的 Timeout (非阻塞 connect), 它在 macOS 上会把 "连接被拒绝" 误判为成功
@@ -903,7 +909,7 @@ ping6_stats() {
   local loss avg
   loss=$(echo "$out" | awk -F', ' '/packet loss/{for(i=1;i<=NF;i++) if($i ~ /packet loss/){sub(/%.*/,"",$i); print $i}}')
   avg=$(echo "$out" | awk -F'/' '/min\/avg\/max/{print $5}')
-  [ -n "$avg" ] || avg=$(echo "$out" | awk '/bytes from/{for(i=1;i<=NF;i++) if($i ~ /^time=/){sub(/time=/,"",$i); n++; t+=$i}} END{if(n) printf "%.3f", t/n}')
+  [ -n "$avg" ] || avg=$(echo "$out" | awk '/bytes from/{for(i=1;i<=NF;i++) if($i ~ /^time[=<]/){sub(/time[=<]/,"",$i); n++; t+=$i}} END{if(n) printf "%.3f", t/n}')
   # 丢包为空 (被杀掉时没有汇总行) 时用 - 占位: 调用方用 set -- $(...) 按空白拆词, 开头的空字段会被吞掉, 平均值就会挪到 $1
   printf '%s %s\n' "${loss:--}" "$avg"
 }
@@ -1254,6 +1260,7 @@ cmd_mtr() {
   case "$h" in *[!A-Za-z0-9._:-]*|-*) bad "$(L "Invalid host: $h" "主机无效: $h")"; return 1;; esac
   case "$h" in *:*) bad "$(L "mtr supports IPv4 only" "mtr 目前仅支持 IPv4")"; return 1;; esac
   case "$n" in ""|*[!0-9]*) n=0;; esac
+  [ "${#n}" -gt 18 ] && n=0   # 超长数字会在 bash 算术里溢出回绕, 先按无效处理 (同样适用于下面各处对用户数字的校验)
   if [ "$n" -lt 3 ] || [ "$n" -gt 100 ]; then bad "$(L "Count must be a number from 3 to 100" "次数必须是 3-100 之间的数字")"; return 1; fi
   if cannot_resolve "$h"; then bad "$(L "Cannot resolve $h; check the host name or DNS (try: netdoctor dns $h)" "无法解析 $h, 检查域名或 DNS (可试: netdoctor dns $h)")"; return 1; fi
   has traceroute || { bad "$(L "traceroute not found" "找不到 traceroute")"; return 1; }
@@ -1596,6 +1603,7 @@ bonjour_types() {
 cmd_bonjour() {
   local secs=${1:-5}
   case "$secs" in ""|*[!0-9]*) secs=0;; esac
+  [ "${#secs}" -gt 18 ] && secs=0
   if [ "$secs" -lt 2 ] || [ "$secs" -gt 30 ]; then bad "$(L "Seconds must be a number from 2 to 30" "秒数必须是 2-30 之间的数字")"; return 1; fi
   has dns-sd || { bad "$(L "dns-sd not found" "找不到 dns-sd")"; return 1; }
   hdr "$(L "Bonjour / mDNS services on the local network" "局域网 Bonjour / mDNS 服务")"
