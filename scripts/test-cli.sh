@@ -531,6 +531,7 @@ lib "ping_ms_of: no answer gives nothing"        0 "ms=[]"   'echo "ms=[$(ping_m
 lib "ping_ms_of: junk is not a ms"               0 "ms=[]"   'echo "ms=[$(ping_ms_of "64 bytes from 1.1.1.1: icmp_seq=0 ttl=57 time=n/a ms")]"'
 lib "mean_of: average of the given numbers"      0 "9.6"     'mean_of "7.5 12.25 9"'
 lib "mean_of: no numbers"                        0 "[]"      'echo "[$(mean_of "")]"'
+lib "mean_of: several arguments are averaged too" 0 "13.4"   'echo "[$(mean_of 12.3 13.4 14.5)]"'   # cmd_watch 把 $recent_ms 展开成多个参数传入
 wcheck "watch: no samples"             '' "No samples."
 out=$(printf '100 10\n' | NETDOCTOR_LANG=zh PATH="$T/bin:$PATH" NETDOCTOR_SOURCE_ONLY=1 /bin/bash -c ". $ND; watch_summary h" 2>&1)
 printf '%s' "$out" | grep -qF "没有断线" && pass || fail "watch: Chinese summary"

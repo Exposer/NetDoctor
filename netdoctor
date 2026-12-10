@@ -145,8 +145,9 @@ cmd_overview() {
     if ping -c 1 -W 2000 "$gw" >/dev/null 2>&1; then row "$(L "Gateway" "网关")" "$gw  $(L "(reachable)" "(可达)")"
     else row "$(L "Gateway" "网关")" "$gw  $(L "(unreachable)" "(不通)")"; fi
   else row "$(L "Gateway" "网关")" "$(L "none" "无")"; fi
-  dns=$(scutil --dns 2>/dev/null | awk '/nameserver\[[0-9]+\]/{print $3}' | awk '!seen[$0]++' | tr '\n' ' ')
-  dom=$(scutil --dns 2>/dev/null | awk '/search domain\[[0-9]+\]/{print $4}' | awk '!seen[$0]++' | tr '\n' ' ')
+  local dnsout; dnsout=$(scutil --dns 2>/dev/null)   # scutil 只跑一次, 两个 awk 都从同一份输出取
+  dns=$(printf '%s\n' "$dnsout" | awk '/nameserver\[[0-9]+\]/{print $3}' | awk '!seen[$0]++' | tr '\n' ' ')
+  dom=$(printf '%s\n' "$dnsout" | awk '/search domain\[[0-9]+\]/{print $4}' | awk '!seen[$0]++' | tr '\n' ' ')
   row "DNS" "${dns:-$(L "unknown" "未知")}"
   [ -n "$dom" ] && row "$(L "Search domains" "搜索域")" "$dom"
   if has networksetup; then
@@ -805,8 +806,10 @@ ping_ms_of() {
   case "$ms" in ""|*[!0-9.]*) return 0;; esac
   printf '%s' "$ms"
 }
-# 一串空白分隔的数字 → 平均值 (保留一位小数); 没有数字时为空
-mean_of() { printf '%s' "$1" | awk '{ for (i = 1; i <= NF; i++) { s += $i; n++ } } END { if (n) printf "%.1f", s / n }'; }
+# 一串空白分隔的数字 → 平均值 (保留一位小数); 没有数字时为空。
+# 参数可以是 "1 2 3" 一个字符串, 也可以是多个参数 (cmd_watch 里的调用是展开后的 $recent_ms):
+# 两种写法都要取到全部数字, 所以用 "$@" 而不是只读 $1 (以前只取到第一个数, watch 的滚动平均是错的)。
+mean_of() { printf '%s\n' "$@" | awk '{ for (i = 1; i <= NF; i++) { s += $i; n++ } } END { if (n) printf "%.1f", s / n }'; }
 
 cmd_watch() {
   local h=${1:-1.1.1.1} secs=${2:-60} i=0 now out ms streak=0 down_at="" alerted=0 stop=0 f recent_ok=0 recent_n=0 recent_ms=""
@@ -835,7 +838,7 @@ local end=$(( $(date +%s) + secs )) t0
       if [ "$streak" = 3 ] && [ "$alerted" = 0 ]; then alerted=1; bad "$(date +%H:%M:%S) $(L "Connection lost (3 pings in a row)" "断线 (连续 3 次 ping 失败)")"; [ -t 1 ] && printf '\a'; fi
     fi
     if [ $((i % 10)) = 0 ]; then
-      if [ "$recent_ok" -gt 0 ]; then echo "  $(date +%H:%M:%S)  $(L "last 10: $recent_ok/$recent_n answered, avg $(mean_of $recent_ms) ms" "最近 10 次: 应答 $recent_ok/$recent_n, 平均 $(mean_of $recent_ms) ms")"
+      if [ "$recent_ok" -gt 0 ]; then echo "  $(date +%H:%M:%S)  $(L "last 10: $recent_ok/$recent_n answered, avg $(mean_of "$recent_ms") ms" "最近 10 次: 应答 $recent_ok/$recent_n, 平均 $(mean_of "$recent_ms") ms")"
       else echo "  $(date +%H:%M:%S)  $(L "last 10: no answer" "最近 10 次: 无应答")"; fi
       recent_ok=0; recent_n=0; recent_ms=""
     fi
@@ -1183,10 +1186,18 @@ cmd_dns() {
   hdr "$(L "System resolvers (scutil --dns)" "系统解析器 (scutil --dns)")"; scutil --dns | awk '/resolver #|nameserver\[|domain|search domain|if_index/{print "  "$0}' | head -24
   hdr "$(L "System resolution (dscacheutil, the real system path)" "系统解析 (dscacheutil, 走真实系统路径)")"; dscacheutil -q host -a name "$d"
   hdr "$(L "DNS server comparison" "各 DNS 服务器对比")"
-  local n_ans=0 n_nx=0 n_all=0 sys_ans=0 st
+  local n_ans=0 n_nx=0 n_all=0 sys_ans=0 st label out ans t s i=0 dd
+  # 五家服务器并行查询 (串行时每家最多等 3 秒超时, 全都不通要等 15 秒); dig 的输出各自写到临时文件, 顺序不变
+  mk_tmp dd -d -t netdoctor-dns || { bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
   for s in "" 1.1.1.1 8.8.8.8 223.5.5.5 119.29.29.29; do
+    i=$((i+1)); ( dig ${s:+@$s} +tries=1 +time=3 "$d" A 2>&1 ) >"$dd/$i" &
+  done
+  wait
+  i=0
+  for s in "" 1.1.1.1 8.8.8.8 223.5.5.5 119.29.29.29; do
+    i=$((i+1))
     label=${s:-$(L "system" "系统默认")}
-    out=$(dig ${s:+@$s} +tries=1 +time=3 "$d" A 2>&1)
+    out=$(cat "$dd/$i")
     ans=$(echo "$out" | awk '/^[^;].*IN[ \t]+A[ \t]/{printf "%s ", $NF}')
     t=$(echo "$out" | awk '/Query time/{print $4" ms"}')
     st=$(echo "$out" | sed -n 's/.*status: \([A-Z]*\).*/\1/p' | head -1)
@@ -1195,6 +1206,7 @@ cmd_dns() {
     [ "$st" = NXDOMAIN ] && n_nx=$((n_nx+1))
     printf '  %-12s %-10s %s\n' "$label" "${t:-$(L "timeout" "超时")}" "${ans:-$([ "$st" = NXDOMAIN ] && L "(NXDOMAIN: no such domain)" "(NXDOMAIN: 域名不存在)" || L "(no answer)" "(无结果)")}"
   done
+  rm -rf "$dd"
   if [ "$n_nx" -ge 3 ] && [ "$n_ans" -eq 0 ]; then
     bad "$(L "$d does not exist (NXDOMAIN from most servers); check the spelling" "$d 不存在 (多数服务器返回 NXDOMAIN), 检查拼写")"; return 1
   elif [ "$n_ans" -eq 0 ]; then
