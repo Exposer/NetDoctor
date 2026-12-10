@@ -235,6 +235,7 @@ ZH = {
     "Done": "完成",
     "(output truncated)": "(输出已截断)",
     "Viewing history": "正在查看历史记录",
+    "This tool no longer exists": "这个工具已经不存在",
     "Show / hide history": "显示 / 隐藏历史记录",
     "Stored in this browser only (last 50 runs).": "仅保存在此浏览器中(最近 50 次)。",
     "Shortcuts": "快捷键",
@@ -858,7 +859,11 @@ function save(){const a=document.createElement('a');a.href=URL.createObjectURL(n
 async function quit(){if(confirm(t('Quit the NetDoctor service?'))){await fetch('/quit',{method:'POST',headers:{'X-Token':TOKEN}}).catch(()=>{});document.body.innerHTML='<p style="margin:40px">'+t('Quit. You can close this page.')+'</p>'}}
 const HKEY='nd_history',HMAX=50,OMAX=60000;
 let hist=[],hsel=null;try{hist=JSON.parse(localStorage.getItem(HKEY)||'[]')}catch(e){}
-function saveHist(){for(;;){try{localStorage.setItem(HKEY,JSON.stringify(hist));return}catch(e){if(!hist.length)return;hist.pop()}}}
+function saveHist(){for(;;){try{localStorage.setItem(HKEY,JSON.stringify(hist));return}catch(e){
+// 只有超出容量时才逐条丢掉最旧的记录; 存储被整体禁用 (隐私模式 / Safari 禁用 localStorage) 时
+// 一个 setItem 的轮次里会抛错, 原来那会把整个历史从内存里清空
+const quota=e&&(e.name=='QuotaExceededError'||e.name=='NS_ERROR_DOM_QUOTA_REACHED'||e.code==22);
+if(!quota||hist.length<2)return;hist.pop()}}}
 function addHist(h){if(h.out.length>OMAX)h.out='…'+t('(output truncated)')+'\n'+h.out.slice(-OMAX);
 h.id=Date.now()+'-'+Math.random().toString(36).slice(2,6);h.ts=Date.now();hist.unshift(h);hist=hist.slice(0,HMAX);hsel=h.id;saveHist();if($('#hist').classList.contains('on'))renderHist()}
 const esc=x=>String(x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -870,7 +875,10 @@ const when=new Date(h.ts).toLocaleString(lang=='zh'?'zh-CN':'en-US',{month:'shor
 const lbl={ok:'Done',stopped:'Stopped',failed:'Failed'}[h.state]||'Done';
 return `<div class="hi${h.id==hsel?' sel':''}" onclick="viewHist('${h.id}')"><input type="checkbox" class="hc" title="${esc(t('Tick two runs to compare'))}" ${hcmp.includes(h.id)?'checked':''} onclick="event.stopPropagation();cmpToggle('${h.id}',this.checked)"><span>${c.icon}</span><div class="m"><div class="n">${esc(t(c.label))}<span class="bd ${h.state}">${esc(t(lbl))}</span></div><div class="a">${esc(args)||'&nbsp;'}</div><div class="w">${esc(when)} · ${h.sec}s</div></div><div class="x"><button onclick="event.stopPropagation();rerunHist('${h.id}')">${esc(t('Re-run'))}</button><button onclick="event.stopPropagation();delHist('${h.id}')">${esc(t('Delete'))}</button></div></div>`}).join(''):`<p style="color:var(--mut);padding:8px">${esc(t(hist.length?'No matches':'No history yet'))}</p>`}
 function toggleHist(on){const h=$('#hist');const open=on===undefined?!h.classList.contains('on'):on;h.classList.toggle('on',open);if(open){renderHist()}}
-function viewHist(id){const h=hist.find(x=>x.id==id);if(!h)return;hsel=id;pick(h.cmd,false,true);
+function viewHist(id){const h=hist.find(x=>x.id==id);if(!h)return;hsel=id;
+// 旧版本存的历史里可能有已经不存在的工具: 不能用它重建表单, 只显示当时的输出
+if(!CMDS.some(c=>c.id==h.cmd)){$('#st').textContent=t('This tool no longer exists');raw=h.out;idle=false;$('#out').innerHTML=ansi(raw);$('#out').scrollTop=0;renderHist();return}
+pick(h.cmd,false,true);
 document.querySelectorAll('#f input').forEach(i=>{if(i.name=='_admin'){if(!i.disabled)i.checked=!!h.admin}else if(h.values&&h.values[i.name]!==undefined){if(i.type=='checkbox')i.checked=!!h.values[i.name];else i.value=h.values[i.name]}});
 raw=h.out;idle=false;$('#out').innerHTML=ansi(raw);$('#out').scrollTop=0;
 $('#st').textContent=t('Viewing history')+': '+new Date(h.ts).toLocaleString(lang=='zh'?'zh-CN':'en-US');renderHist()}

@@ -39,6 +39,10 @@ EOF_TMP
 can_priv() { [ "$(id -u)" = 0 ] && return 0; [ -t 0 ] && [ -z "${NETDOCTOR_NOSUDO:-}" ] && return 0; sudo -n true 2>/dev/null; }
 need_admin() { bad "$(L "Administrator rights are required: run  sudo netdoctor $1  in a terminal" "需要管理员权限: 请在终端运行  sudo netdoctor $1")"; }
 wifi_if()     { networksetup -listallhardwareports 2>/dev/null | awk '/Wi-Fi|AirPort/{getline; print $2; exit}'; }
+# 当前 Wi-Fi 名称 ($1 = 网卡). 未连接、Wi-Fi 关闭或没有定位权限时 networksetup 把错误提示写到标准输出
+# (如 "You are not associated with an AirPort network." / "AuthorizationCreate() failed: ..."), 那些不是名字:
+# 只认 "Current Wi-Fi Network: " 这种真正的应答, 读不到就输出空。
+wifi_name()   { networksetup -getairportnetwork "$1" 2>/dev/null | sed -n 's/^Current Wi-Fi Network: //p' | head -1; }
 
 usage() {
   if [ "$ZH" = 1 ]; then cat <<USAGE
@@ -146,7 +150,7 @@ cmd_overview() {
   row "DNS" "${dns:-$(L "unknown" "未知")}"
   [ -n "$dom" ] && row "$(L "Search domains" "搜索域")" "$dom"
   if has networksetup; then
-    wn=$(networksetup -getairportnetwork "$(wifi_if)" 2>/dev/null | sed 's/^Current Wi-Fi Network: //')
+    wn=$(wifi_name "$(wifi_if)")
     [ -n "$wn" ] && row "Wi-Fi" "$wn"
   fi
   px=$(scutil --proxy 2>/dev/null | awk '/HTTPEnable : 1/{h=1} /HTTPProxy :/{hp=$3} /HTTPPort :/{hq=$3} /HTTPSEnable : 1/{s=1} /HTTPSProxy :/{sp=$3} /HTTPSPort :/{sq=$3} /SOCKSEnable : 1/{k=1} /SOCKSProxy :/{kp=$3} /SOCKSPort :/{kq=$3} END{if(h)printf "http=%s:%s ",hp,hq; if(s)printf "https=%s:%s ",sp,sq; if(k)printf "socks=%s:%s ",kp,kq}')
@@ -783,21 +787,39 @@ watch_summary() { # $1=host
     '
 }
 
+# ping -c 1 的输出 → 毫秒数 (没有应答时为空)。watch 每秒都调用, 所以只用 bash 自己的字符串操作, 不再启动 sed / head。
+ping_ms_of() {
+  local ms
+  case "$1" in
+    *"time="*) ms=${1##*time=};;
+    *"time<"*) ms=${1##*time<};;
+    *) return 0;;
+  esac
+  ms=${ms%% *}
+  case "$ms" in ""|*[!0-9.]*) return 0;; esac
+  printf '%s' "$ms"
+}
+# 一串空白分隔的数字 → 平均值 (保留一位小数); 没有数字时为空
+mean_of() { printf '%s' "$1" | awk '{ for (i = 1; i <= NF; i++) { s += $i; n++ } } END { if (n) printf "%.1f", s / n }'; }
+
 cmd_watch() {
-  local h=${1:-1.1.1.1} secs=${2:-60} i=0 now out ms streak=0 down_at="" alerted=0 stop=0 f recent_ok=0 recent_n=0 recent_sum=0
+  local h=${1:-1.1.1.1} secs=${2:-60} i=0 now out ms streak=0 down_at="" alerted=0 stop=0 f recent_ok=0 recent_n=0 recent_ms=""
   case "$h" in *[!A-Za-z0-9._:-]*|-*) bad "$(L "Invalid host: $h" "主机无效: $h")"; return 1;; esac
   case "$secs" in *[!0-9]*|"") bad "$(L "Seconds must be a number from 5 to 3600" "秒数必须是 5 到 3600 的数字")"; return 1;; esac
   if [ "$((10#$secs))" -lt 5 ] || [ "$((10#$secs))" -gt 3600 ]; then bad "$(L "Seconds must be a number from 5 to 3600" "秒数必须是 5 到 3600 的数字")"; return 1; fi
   secs=$((10#$secs)); mk_tmp f || { bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
   hdr "$(L "Watching $h for $secs s (Ctrl-C to stop early)" "监控 $h, 共 $secs 秒 (Ctrl-C 可提前结束)")"
   trap 'stop=1' INT
-  local end=$(( $(date +%s) + secs )) t1
-  while [ "$(date +%s)" -lt "$end" ] && [ "$stop" = 0 ]; do   # 按挂钟时间计时: 目标不通时每次 ping 要等超时, 按次数会远远超过设定的秒数
-    i=$((i+1)); now=$(date +%s)
-    out=$(ping -c 1 -W 1000 "$h" 2>/dev/null); ms=$(printf '%s' "$out" | sed -n 's/.*time=\([0-9.]*\) ms.*/\1/p' | head -1)
+  local end=$(( $(date +%s) + secs )) t0
+  while : ; do   # 按挂钟时间计时: 目标不通时每次 ping 要等超时, 按次数会远远超过设定的秒数
+    now=$(date +%s)
+    [ "$now" -lt "$end" ] && [ "$stop" = 0 ] || break
+    i=$((i+1)); t0=$SECONDS
+    out=$(ping -c 1 -W 1000 "$h" 2>/dev/null); ms=$(ping_ms_of "$out")
+    [ "$stop" = 1 ] && break   # Ctrl-C 打断了 ping: 这一次没测完, 不算丢包
     recent_n=$((recent_n+1))
     if [ -n "$ms" ]; then
-      echo "$now $ms" >>"$f"; recent_ok=$((recent_ok+1)); recent_sum=$(awk -v a="$recent_sum" -v b="$ms" 'BEGIN{print a+b}')
+      echo "$now $ms" >>"$f"; recent_ok=$((recent_ok+1)); recent_ms="$recent_ms $ms"
       if [ "$alerted" = 1 ]; then ok "$(date +%H:%M:%S) $(L "Back online after $((now - down_at)) s" "恢复连接, 中断了 $((now - down_at)) 秒")"; alerted=0; fi
       streak=0; down_at=""
     else
@@ -807,11 +829,11 @@ cmd_watch() {
       if [ "$streak" = 3 ] && [ "$alerted" = 0 ]; then alerted=1; bad "$(date +%H:%M:%S) $(L "Connection lost (3 pings in a row)" "断线 (连续 3 次 ping 失败)")"; [ -t 1 ] && printf '\a'; fi
     fi
     if [ $((i % 10)) = 0 ]; then
-      if [ "$recent_ok" -gt 0 ]; then echo "  $(date +%H:%M:%S)  $(L "last 10: $recent_ok/$recent_n answered, avg $(awk -v a="$recent_sum" -v b="$recent_ok" 'BEGIN{printf "%.1f", a/b}') ms" "最近 10 次: 应答 $recent_ok/$recent_n, 平均 $(awk -v a="$recent_sum" -v b="$recent_ok" 'BEGIN{printf "%.1f", a/b}') ms")"
+      if [ "$recent_ok" -gt 0 ]; then echo "  $(date +%H:%M:%S)  $(L "last 10: $recent_ok/$recent_n answered, avg $(mean_of $recent_ms) ms" "最近 10 次: 应答 $recent_ok/$recent_n, 平均 $(mean_of $recent_ms) ms")"
       else echo "  $(date +%H:%M:%S)  $(L "last 10: no answer" "最近 10 次: 无应答")"; fi
-      recent_ok=0; recent_n=0; recent_sum=0
+      recent_ok=0; recent_n=0; recent_ms=""
     fi
-    t1=$(date +%s); [ "$t1" -le "$now" ] && [ "$stop" = 0 ] && sleep 1   # ping 很快返回才补足 1 秒; 超时的那次本身已经等够了
+    [ $((SECONDS - t0)) -lt 1 ] && [ "$stop" = 0 ] && sleep 1   # ping 很快返回才补足 1 秒; 超时的那次本身已经等够了
   done
   trap 'exit 130' INT
   hdr "$(L "Summary" "汇总")"
@@ -1134,9 +1156,11 @@ cmd_quick() {
 }
 
 cmd_wifi() {
-  local w; w=$(wifi_if); w=${w:-en0}
+  local w ssid; w=$(wifi_if); w=${w:-en0}
   hdr "Wi-Fi ($w)"
-  networksetup -getairportnetwork "$w" 2>/dev/null
+  ssid=$(wifi_name "$w")
+  if [ -n "$ssid" ]; then echo "  SSID: $ssid"
+  else warn "$(L "No Wi-Fi network name: not associated, Wi-Fi is off, or this program has no Location permission" "读不到 Wi-Fi 名称: 未连接、Wi-Fi 已关闭, 或这个程序没有定位权限")"; fi
   if has wdutil; then
     echo "$(L "(wdutil needs sudo to show full details)" "(wdutil 需 sudo 才能看到完整信息)")"
     priv wdutil info 2>/dev/null | awk '/SSID|BSSID|RSSI|Noise|Tx Rate|Channel|PHY Mode|Security|Country/' | head -20
@@ -1631,10 +1655,18 @@ EOF2
   echo "$(L "Only devices that advertise themselves with Bonjour show up; use netdoctor lan for everything that answers ping." "只有用 Bonjour 广播自己的设备才会出现; 想看所有能应答 ping 的设备请用 netdoctor lan。")"
 }
 
-cmd_ping() { local h=${1:-}; [ -z "$h" ] && { echo "$(L "Usage: netdoctor ping <host> [count]" "用法: netdoctor ping <主机> [次数]")"; return 1; }; ping -c "${2:-20}" "$h"; }
+cmd_ping() {
+  local h=${1:-} n=${2:-20}
+  [ -z "$h" ] && { echo "$(L "Usage: netdoctor ping <host> [count]" "用法: netdoctor ping <主机> [次数]")"; return 1; }
+  case "$h" in *[!A-Za-z0-9._:-]*|-*) bad "$(L "Invalid host: $h" "主机无效: $h")"; return 1;; esac
+  case "$n" in ""|*[!0-9]*) bad "$(L "Count must be a number from 1 to 3600" "次数必须是 1-3600 的数字")"; return 1;; esac
+  if [ "$((10#$n))" -lt 1 ] || [ "$((10#$n))" -gt 3600 ]; then bad "$(L "Count must be a number from 1 to 3600" "次数必须是 1-3600 的数字")"; return 1; fi
+  ping -c "$((10#$n))" "$h"
+}
 
 cmd_port() {
   [ $# -lt 2 ] && { echo "$(L "Usage: netdoctor port <host> <port>" "用法: netdoctor port <主机> <端口>")"; return 1; }
+  case "$1" in *[!A-Za-z0-9._:-]*|-*) bad "$(L "Invalid host: $1" "主机无效: $1")"; return 1;; esac
   case "$2" in ''|*[!0-9]*) bad "$(L "Port must be a number between 1 and 65535" "端口必须是 1-65535 的数字")"; return 1;; esac
   if [ "$2" -lt 1 ] || [ "$2" -gt 65535 ]; then bad "$(L "Port must be a number between 1 and 65535" "端口必须是 1-65535 的数字")"; return 1; fi
   if nc -vz -G 5 "$1" "$2" 2>&1; then ok "$(L "$1:$2 open" "$1:$2 开放")"
@@ -1643,6 +1675,7 @@ cmd_port() {
 
 cmd_http() {
   local u=${1:-}; [ -z "$u" ] && { echo "$(L "Usage: netdoctor http <URL>" "用法: netdoctor http <URL>")"; return 1; }
+  case "$u" in -*) bad "$(L "Not a URL (must not start with a dash): $u" "不是网址 (不能以 - 开头): $u")"; return 1;; esac
   local fmt
   if [ "$ZH" = 1 ]; then fmt='
   HTTP 状态      %{http_code}  (重定向 %{num_redirects} 次)
@@ -1667,7 +1700,7 @@ cmd_http() {
   fi
   local res
   if ! res=$(curl -sS -o /dev/null -L -m 30 -w "$fmt
-@@%{http_code}" "$u"); then
+@@%{http_code}" -- "$u"); then
     printf '%s\n' "${res%@@*}"
     bad "$(L "Request failed; investigate with: curl -v $u" "请求失败, 加 -v 排查: curl -v $u")"; return 1
   fi
@@ -1685,6 +1718,7 @@ cmd_http() {
 # 主机名是否匹配证书里的名字 (精确匹配, 或 *.example.com 恰好匹配一级子域名)
 host_matches() {
   local h n; h=$(echo "$1" | tr 'A-Z' 'a-z'); shift
+  case "$h" in ""|.*|*..*) return 1;; esac   # 空 / 以点开头 / 连续两点: 不是主机名, 不能算匹配 ".example.com"
   for n in "$@"; do
     n=$(echo "$n" | tr 'A-Z' 'a-z')
     case "$n" in
@@ -1960,7 +1994,7 @@ cmd_report() {
   mk_tmp gen || { bad "$(L "Could not create a temporary file" "无法创建临时文件")"; return 1; }
   if [ "$redact" = 1 ]; then
     local ssid v; REDACT_LITERALS=""
-    ssid=$(networksetup -getairportnetwork "$(wifi_if)" 2>/dev/null | sed -n 's/^Current Wi-Fi Network: //p' | head -1)   # 只认这个前缀: 其他输出是错误提示, 不是 SSID
+    ssid=$(wifi_name "$(wifi_if)")   # 只认 networksetup 的真正应答: 其他输出是错误提示, 不是 SSID (见 wifi_name)
     [ -n "$ssid" ] && REDACT_LITERALS="$ssid"
     for v in "$(curl -4 -s -m 5 https://api.ip.sb/ip 2>/dev/null)" "$(curl -6 -s -m 5 https://api.ip.sb/ip 2>/dev/null)"; do
       case "$v" in ""|*[!0-9A-Fa-f.:]*) ;; *) REDACT_LITERALS="$REDACT_LITERALS

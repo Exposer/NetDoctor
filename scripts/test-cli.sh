@@ -57,6 +57,13 @@ expect "dnsbench: bad domain"       1 "Invalid domain"      /bin/bash $ND dnsben
 expect "tcpping: bad port"          1 "Port must be"        /bin/bash $ND tcpping 127.0.0.1 99999
 expect "mtu: IPv6 unsupported"      1 "IPv4 only"           /bin/bash $ND mtu ::1
 expect "ping: no host"              1 "Usage"               /bin/bash $ND ping
+expect "ping: bad host"               1 "Invalid host"  /bin/bash $ND ping 'x;ls'
+expect "ping: a dash host is not an option" 1 "Invalid host" /bin/bash $ND ping -c5
+expect "ping: count not a number"    1 "Count must be" /bin/bash $ND ping 1.1.1.1 abc
+expect "ping: count 0"               1 "Count must be" /bin/bash $ND ping 1.1.1.1 0
+expect "port: bad host"              1 "Invalid host" /bin/bash $ND port 'x;ls' 443
+expect "port: a dash host is not an option" 1 "Invalid host" /bin/bash $ND port -x 443
+expect "http: a dash URL is not an option" 1 "Not a URL" /bin/bash $ND http -K/tmp/x
 expect "route: no host"             1 "Usage"               /bin/bash $ND route
 expect "http: no URL"               1 "Usage"               /bin/bash $ND http
 expect "tls: no host"               1 "Usage"               /bin/bash $ND tls
@@ -88,6 +95,7 @@ t EXAMPLE.com       0 example.com
 t evil-example.com  1 "*.example.com" example.org
 t foo.example.org   0 example.net "*.example.org"
 t localhost         1 "*.localhost"
+t .example.com      1 "*.example.com"        # 主机名不会以点开头, 这算不得通配匹配
 
 # ---- 3. human_secs ----------------------------------------------------------------------------------
 lib "human_secs minutes" 0 "5 minutes" "human_secs 300"
@@ -516,6 +524,13 @@ wcheck "watch: outage still down"      '100 10\n101 -\n102 -\n103 -\n' "still do
 wcheck "watch: two outages"            '100 10\n101 -\n102 -\n103 -\n104 9\n105 -\n106 -\n107 -\n108 9\n' "2 outage(s)"
 wcheck "watch: all lost has no latency line" '100 -\n101 -\n102 -\n' "3 pings, 3 lost (100.0%)"
 out=$(ws '100 -\n101 -\n102 -\n'); printf '%s' "$out" | grep -qF "Latency" && fail "watch: all lost must not print latency" || pass
+# ---- 11b. watch helpers (每个采样不再额外启动 sed / head / awk) ------------------------------------
+lib "ping_ms_of: a normal reply gives the ms"    0 "ms=7.5"  'echo ms=$(ping_ms_of "64 bytes from 1.1.1.1: icmp_seq=0 ttl=57 time=7.5 ms")'
+lib "ping_ms_of: time<1 still counts as an answer" 0 "ms=1"  'echo ms=$(ping_ms_of "64 bytes from 1.1.1.1: icmp_seq=0 ttl=57 time<1 ms")'
+lib "ping_ms_of: no answer gives nothing"        0 "ms=[]"   'echo "ms=[$(ping_ms_of "Request timeout for icmp_seq 0")]"'
+lib "ping_ms_of: junk is not a ms"               0 "ms=[]"   'echo "ms=[$(ping_ms_of "64 bytes from 1.1.1.1: icmp_seq=0 ttl=57 time=n/a ms")]"'
+lib "mean_of: average of the given numbers"      0 "9.6"     'mean_of "7.5 12.25 9"'
+lib "mean_of: no numbers"                        0 "[]"      'echo "[$(mean_of "")]"'
 wcheck "watch: no samples"             '' "No samples."
 out=$(printf '100 10\n' | NETDOCTOR_LANG=zh PATH="$T/bin:$PATH" NETDOCTOR_SOURCE_ONLY=1 /bin/bash -c ". $ND; watch_summary h" 2>&1)
 printf '%s' "$out" | grep -qF "没有断线" && pass || fail "watch: Chinese summary"
@@ -570,6 +585,28 @@ lib "wifi_weak: SNR 20 is not flagged"   1 "" "wifi_weak -60 -80"
 lib "wifi_weak: no noise value, strong"  1 "" "wifi_weak -50 ''"
 lib "wifi_weak: no noise value, weak"    0 "signal is weak" "wifi_weak -80 ''"
 lib "wifi_weak: garbage input"           1 "" "wifi_weak abc 5"
+# ---- 13b. Wi-Fi 名称: networksetup 写进标准输出的错误提示不是名字 --------------------------------
+# 未连接 / Wi-Fi 关闭 / 没有定位权限时, networksetup 的错误提示写在标准输出里, 不能当成网络名
+mkdir -p "$T/wn"
+cat > "$T/wn/networksetup" <<'WNEOF'
+#!/bin/sh
+case "$1" in
+  -listallhardwareports) printf 'Hardware Port: Wi-Fi\nDevice: en9\n';;
+  -getairportnetwork) case "$2" in
+      en9) echo "Current Wi-Fi Network: MyHome";;
+      en0) echo "You are not associated with an AirPort network.";;
+      *) echo "AuthorizationCreate() failed: -60008";;
+    esac;;
+esac
+WNEOF
+chmod +x "$T/wn/networksetup"
+lib "wifi_name: reads the name"            0 "MyHome"  "PATH=$T/wn:\$PATH; wifi_name en9"
+lib "wifi_name: not associated is not a name" 0 "[]"  "PATH=$T/wn:\$PATH; echo \"[\$(wifi_name en0)]\""
+lib "wifi_name: a networksetup error is not a name" 0 "[]"  "PATH=$T/wn:\$PATH; echo \"[\$(wifi_name en5)]\""
+lib "overview: a networksetup error never becomes the Wi-Fi row" 0 "WiFi:[]" "PATH=$T/wn:\$PATH; default_if() { echo en0; }; gateway() { :; }; ifconfig() { :; }; ipconfig() { echo 192.168.1.5; }; scutil() { :; }; curl() { :; }; wifi_if() { echo en5; }; echo \"WiFi:[\$(cmd_overview | grep '^  Wi-Fi:')]\""
+lib_not "cmd_wifi: a networksetup error is not shown as the SSID" "PATH=$T/wn:\$PATH; wifi_if() { echo en9; }; has() { return 1; }; system_profiler() { :; }; cmd_wifi" "AuthorizationCreate"
+lib "cmd_wifi: shows the SSID"              0 "SSID: MyHome" "PATH=$T/wn:\$PATH; wifi_if() { echo en9; }; has() { return 1; }; system_profiler() { :; }; cmd_wifi"
+lib "cmd_wifi: no name gives a clear line"  0 "No Wi-Fi network name" "PATH=$T/wn:\$PATH; wifi_if() { echo en5; }; has() { return 1; }; system_profiler() { :; }; cmd_wifi"
 # doctor with everything else healthy (stubbed), only the Wi-Fi numbers vary
 DR='default_if() { echo en0; }; gateway() { echo 192.168.0.1; }; self_assigned_if() { :; }; ping_stats() { echo "0 5.0"; }; resolves() { return 0; }
 curl() { echo 200; }; scutil() { :; }; ifconfig() { :; }; wifi_if() { echo ${WIFI_IF:-en0}; }'
